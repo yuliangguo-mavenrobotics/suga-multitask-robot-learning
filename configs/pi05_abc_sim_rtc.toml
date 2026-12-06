@@ -1,0 +1,30 @@
+# π0.5 + RTC full SuGA, using the reference run's optimizer and controller settings.
+mode = "suga"
+seed = 42
+steps = 40000
+batch_size = 32 # per GPU; 256 total on 8 GPUs
+horizon = 30
+warmup_steps = 1000
+lr = 5e-5
+min_lr = 5e-6
+weight_decay = 1e-6
+grad_clip = 1.0
+save_every = 10000
+
+lora_rank = 64
+lora_alpha = 64.0
+rtc_max_prefix = 8 # sample lengths 0 through 7
+rtc_prefix_noise = 0.02
+
+probe_every = 1000
+probe_batch_size = 16
+probe_val_batches = 4
+probe_episodes = 64 # per task, from the public val_sim split
+bins = 8
+tau = 1.0
+allowed_regression = 0.0
+strength = 0.5
+ema_decay = 0.8
+ema_warmup = 3
+gate_tau = 2.0
+gate_floor = 0.5

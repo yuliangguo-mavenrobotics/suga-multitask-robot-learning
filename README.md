@@ -1,0 +1,121 @@
+# SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning
+
+[Paper and project page](https://yuliangguo.github.io/suga)
+
+This first release covers **OpenPI π0.5 on ABC-Sim**: local post-training on five tasks and closed-loop evaluation with training-time Real-Time Chunking (RTC). It reads the official ABC `sim_224` data directly and uses the official simulator for scenes, control, randomization and scoring. No model weights, datasets or simulator assets are bundled.
+
+## Setup
+
+Use Linux, `uv`, an NVIDIA GPU and `ffmpeg` (for videos). OpenPI and ABC use separate Python environments because they pin different Torch and simulator dependencies. Run these commands from the SuGA repository:
+
+```bash
+ROOT="$PWD"
+PI="$ROOT/third_party/openpi"
+ABC="$ROOT/third_party/abc"
+PI_PY="$ROOT/.venv-pi05/bin/python"
+ABC_PY="$ABC/.venv/bin/python"
+
+git clone --filter=blob:none https://github.com/Physical-Intelligence/openpi.git "$PI"
+git -C "$PI" checkout c23745b5ad24e98f66967ea795a07b2588ed6c79
+GIT_LFS_SKIP_SMUDGE=1 UV_PROJECT_ENVIRONMENT="$ROOT/.venv-pi05" \
+  uv sync --project "$PI" --frozen --no-dev --python 3.11 --link-mode copy
+# On RTX 50 series, replace the locked Torch build with CUDA 12.8 wheels:
+# uv pip install --python "$PI_PY" --index-url https://download.pytorch.org/whl/cu128 \
+#   torch==2.7.1+cu128 torchvision==0.22.1+cu128
+# For B300 multi-GPU training, use the newer NCCL bundled with Torch 2.8 instead:
+# uv pip install --python "$PI_PY" --index-url https://download.pytorch.org/whl/cu128 \
+#   torch==2.8.0+cu128 torchvision==0.23.0+cu128
+cp -r "$PI/src/openpi/models_pytorch/transformers_replace/." \
+  "$("$PI_PY" -c 'import pathlib, transformers; print(pathlib.Path(transformers.__file__).parent)')/"
+uv pip install --python "$PI_PY" -e "$ROOT[train,test]"
+
+git clone --filter=blob:none https://github.com/amazon-far/abc.git "$ABC"
+git -C "$ABC" checkout 6c467cebcecf16a4dce79e6fd87a7ca2281c3ef0
+uv sync --project "$ABC" --frozen --no-dev --python 3.12
+uv pip install --python "$ABC_PY" --no-deps -e "$ROOT"
+```
+
+Convert the [public OpenPI base checkpoint](https://github.com/Physical-Intelligence/openpi#model-checkpoints) once. Pass an existing **OpenPI PyTorch** `model.safetensors` directly if you already have one.
+
+```bash
+BASE="$(JAX_PLATFORMS=cpu "$PI_PY" -c \
+  'from openpi.shared.download import maybe_download; print(maybe_download("gs://openpi-assets/checkpoints/pi05_base", gs={"token": "anon"}))')"
+JAX_PLATFORMS=cpu "$PI_PY" "$PI/examples/convert_jax_model_to_pytorch.py" \
+  --checkpoint-dir "$BASE" --config-name pi05_libero --output-path "$ROOT/weights/pi05_base"
+```
+
+Download each public ABC dataset into a separate cache. This also installs the corresponding sim assets in the ABC checkout. The five datasets total tens of GB.
+
+```bash
+get_task() {
+  (cd "$ABC" && "$ABC_PY" prepare.py --cache "$ROOT/data/$1" --sim-data "$2")
+}
+get_task put_plastic_bottles_in_bin sim_put_the_plastic_bottles_in_the_bin
+get_task sweep_away_paper_scraps_from_table sim_sweep_away_paper_scraps_from_the_table
+get_task turn_mug_right_side_up sim_turn_the_mug_right_side_up
+get_task load_plates_into_dish_rack sim_load_the_plates_into_the_dish_rack
+get_task hang_mug_on_mug_rack sim_hang_the_mug_on_the_mug_rack
+```
+
+## Train locally
+
+The [RTC recipe](configs/pi05_abc_sim_rtc.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
+
+```bash
+.venv-pi05/bin/torchrun --standalone --nproc-per-node=8 -m suga.train \
+  --config configs/pi05_abc_sim_rtc.toml \
+  --data-root data --base-weights weights/pi05_base/model.safetensors --output runs/suga
+```
+
+Every 1,000 steps, SuGA probes each task with four batches of 16 held-out chunks (64 chunks per task; episodes can repeat across batches). The source gradient for each flow-time bin uses 16 training chunks.
+
+The reference budget is 40,000 steps and 256 samples per optimizer step (32 per GPU). Full fine-tuning needs substantial GPU memory. For one GPU, run `"$PI_PY" -m suga.train` and adjust `--batch-size` and `--probe-batch-size` separately to fit. To smoke-test training and probing, add `--steps 1 --batch-size 1 --probe-every 1 --probe-batch-size 1 --max-train-episodes 2 --model-only`, and optionally select two downloaded tasks with `--tasks`. Smoke checkpoints are not useful for measuring task success.
+
+On a 32 GB GPU, the full five-task rank-64 optimizer state may not fit even at batch size one. For a five-task smoke, lower `lora_rank` and `lora_alpha` to `8` in a copy of the recipe and add `--probe-offload-optimizer` to move AdamW state to host memory during probes. Use the unmodified recipe for the reference run.
+
+Use `--mode mt` for uniform joint training with the same RTC and no SuGA controller, adapters or gradient gates. Use `--mode mt --tasks <task> --steps 20000` for a single-task baseline. Set `rtc_max_prefix = 0` in a copy of the TOML recipe to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
+
+### Optional Weights & Biases logging
+
+Training is local by default and needs no W&B account. To track a run, install the extra, sign in with your own W&B account or team service account, and add `--wandb-project suga` to the training command:
+
+```bash
+uv pip install --python "$PI_PY" -e "$ROOT[wandb]"
+"$ROOT/.venv-pi05/bin/wandb" login
+```
+
+W&B uses your login's default workspace unless you set `WANDB_ENTITY`. On a headless machine, you can authenticate with `WANDB_API_KEY` from your environment, or collect logs without credentials by setting `WANDB_MODE=offline` and running `wandb sync` on the offline run directory later. If syncing from a different machine, use the same W&B SDK version that recorded the run. The repository does not specify an account, team, or API key.
+
+The tracker records the recipe, task list, GPU count, mean training loss across GPUs, and learning rate. It does not upload probes, checkpoints, data, code, or console logs. Raw probe influence scores, EMAs, task/time probabilities, and gradient gates stay in `curriculum.jsonl`.
+
+Add `--val-tasks put_plastic_bottles_in_bin sweep_away_paper_scraps_from_table` to log aggregate `val/loss`, `val/mse`, and `val/mae` for that held-out subset. Validation uses fixed chunks and noise at the first step, each probe interval, and the final step. `val/loss` uses the training flow objective; MSE and MAE use the one-step denoised estimate of the 14 normalized joint actions, excluding the RTC prefix. The validation subset does not change SuGA's probes over the training task set.
+
+## Evaluate locally
+
+Start the policy server using the OpenPI environment:
+
+```bash
+"$PI_PY" -m suga.eval server --host 127.0.0.1 --port 5801 \
+  --checkpoint runs/suga/step_040000
+```
+
+Then run the simulator client using ABC's environment. `--task` selects the prompt and the corresponding checkpoint adapter. There is no pose/IK conversion on this joint-space path.
+
+```bash
+MUJOCO_GL=egl "$ABC_PY" -m suga.eval client \
+  --host 127.0.0.1 --port 5801 --task put_plastic_bottles_in_bin \
+  --output-dir runs/eval/bottles \
+  --num-worlds 50 --num-chunks 236 --execute-chunk-dim 15 \
+  --diffusion-steps 5 --seed 20260511 --policy-seed 0 \
+  --rtc --rtc-prefix-length 4 --rtc-inference-lead-steps 4
+```
+
+The client uses ABC's `SimTaskEnv` and starts each world with a fresh policy chunk. It requests the next chunk four actions early, conditions it on those in-flight actions, and does not execute the returned prefix twice. It writes `summary.json` with world seeds, strict success, and progress. Add `--save-video` for per-world videos, omit `--rtc` for synchronous execution, or use `--num-worlds 1 --num-chunks 2` to check the connection and rendering. With a native MuJoCo EGL setup you can also use `--camera-backend mujoco`.
+
+## Reproducibility
+
+The recipe follows the π0.5 + RTC run reported in the paper, including its 1,000-step probe cadence, RMS normalization, EMA warmup, and all-module routing/gating. It is not a byte-for-byte export: this MVP reads the public episodes instead of the original converted snapshot, estimates pooled normalization on the training split, and chooses up to 64 episodes per task from public `val_sim` for probes. It uses smaller probe microbatches and caches prefix embeddings across bins rather than the optimized internal prefix KV path. The eval preset above follows the supplied local harness (5 Euler steps and a 15-row execution window); the paper's general recipe lists 10 Euler steps and a 16-row window, both configurable here. Policy noise is seeded per world and chunk. The paper's 58.0% is a reference result, not a result of this release.
+
+Run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PI_PY" -m pytest` for local tests. The base model/tokenizer and ABC code/data/assets are upstream resources; see their [OpenPI](https://github.com/Physical-Intelligence/openpi) and [ABC](https://github.com/amazon-far/abc) terms.
+
+Please cite **SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning** by Aditya Dutt, Rong Xue, Benjamin J. Kolligs, Junjie Ye, and Yuliang Guo.
