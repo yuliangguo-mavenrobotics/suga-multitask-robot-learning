@@ -23,7 +23,6 @@ def test_wandb_sends_only_explicit_project_and_recipe(monkeypatch, tmp_path):
         settings=sdk.Settings.return_value,
     )
     sdk.Settings.assert_called_once_with(
-        console="off",
         disable_git=True,
         disable_code=True,
         host="",

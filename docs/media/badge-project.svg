@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="157" height="24" role="img" aria-label="Project Page: SuGA">
+  <title>Project Page: SuGA</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
+    <stop offset="1" stop-color="#000" stop-opacity=".12"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="157" height="24" rx="4" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="105" height="24" fill="#2f363d"/>
+    <rect x="105" width="52" height="24" fill="#244B63"/>
+    <rect width="157" height="24" fill="url(#s)"/>
+  </g>
+  <g transform="translate(5.0, 1.8) scale(0.30)"><g stroke="#fff" stroke-width="1.6" stroke-linejoin="round"><polygon points="30.00,25.00 41.26,31.50 30.00,38.00 18.74,31.50" fill="#9CC5E0"/><polygon points="18.74,31.50 30.00,38.00 30.00,51.00 18.74,44.50" fill="#4F83A6"/><polygon points="41.26,31.50 30.00,38.00 30.00,51.00 41.26,44.50" fill="#244B63"/><polygon points="30.00,12.00 41.26,18.50 30.00,25.00 18.74,18.50" fill="#9CC5E0"/><polygon points="18.74,18.50 30.00,25.00 30.00,38.00 18.74,31.50" fill="#4F83A6"/><polygon points="41.26,18.50 30.00,25.00 30.00,38.00 41.26,31.50" fill="#244B63"/><polygon points="18.74,31.50 30.00,38.00 18.74,44.50 7.48,38.00" fill="#9CC5E0"/><polygon points="7.48,38.00 18.74,44.50 18.74,57.50 7.48,51.00" fill="#4F83A6"/><polygon points="30.00,38.00 18.74,44.50 18.74,57.50 30.00,51.00" fill="#244B63"/><polygon points="41.26,31.50 52.52,38.00 41.26,44.50 30.00,38.00" fill="#9CC5E0"/><polygon points="30.00,38.00 41.26,44.50 41.26,57.50 30.00,51.00" fill="#4F83A6"/><polygon points="52.52,38.00 41.26,44.50 41.26,57.50 52.52,51.00" fill="#244B63"/><polygon points="18.74,18.50 30.00,25.00 18.74,31.50 7.48,25.00" fill="#9CC5E0"/><polygon points="7.48,25.00 18.74,31.50 18.74,44.50 7.48,38.00" fill="#4F83A6"/><polygon points="30.00,25.00 18.74,31.50 18.74,44.50 30.00,38.00" fill="#244B63"/><polygon points="41.26,8.00 52.52,14.50 41.26,21.00 30.00,14.50" fill="#F0B9B2"/><polygon points="30.00,14.50 41.26,21.00 41.26,34.00 30.00,27.50" fill="#CC6A60"/><polygon points="52.52,14.50 41.26,21.00 41.26,34.00 52.52,27.50" fill="#A8423B"/><polygon points="30.00,38.00 41.26,44.50 30.00,51.00 18.74,44.50" fill="#9CC5E0"/><polygon points="18.74,44.50 30.00,51.00 30.00,64.00 18.74,57.50" fill="#4F83A6"/><polygon points="41.26,44.50 30.00,51.00 30.00,64.00 41.26,57.50" fill="#244B63"/><polygon points="30.00,25.00 41.26,31.50 30.00,38.00 18.74,31.50" fill="#9CC5E0"/><polygon points="18.74,31.50 30.00,38.00 30.00,51.00 18.74,44.50" fill="#4F83A6"/><polygon points="41.26,31.50 30.00,38.00 30.00,51.00 41.26,44.50" fill="#244B63"/></g></g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text x="63.0" y="16.3" fill="#010101" fill-opacity=".35">Project Page</text>
+    <text x="63.0" y="15.5">Project Page</text>
+    <text x="131.0" y="16.3" font-weight="bold" fill="#010101" fill-opacity=".35">SuGA</text>
+    <text x="131.0" y="15.5" font-weight="bold">SuGA</text>
+  </g>
+</svg>

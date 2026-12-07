@@ -1,0 +1,22 @@
+# π0.5 + RTC uniform multi-task baseline, matched to pi05_abc_sim_rtc.toml.
+mode = "mt"
+seed = 42
+steps = 40000
+batch_size = 32 # per GPU; 256 total on 8 GPUs
+horizon = 30
+warmup_steps = 1000
+lr = 5e-5
+min_lr = 5e-6
+weight_decay = 1e-6
+grad_clip = 1.0
+save_every = 10000
+
+rtc_max_prefix = 8 # sample lengths 0 through 7
+rtc_prefix_noise = 0.02
+bins = 8 # uniform weights over equal-mass flow-time bins
+
+# These settings match held-out metrics when --val-tasks is used. MT does not run SuGA probes.
+probe_every = 1000
+probe_batch_size = 16
+probe_val_batches = 4
+probe_episodes = 64

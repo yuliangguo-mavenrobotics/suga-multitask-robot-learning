@@ -1,8 +1,54 @@
-# SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning
+<div align="center">
+  <h1><img src="docs/media/suga-cube.svg" height="32" align="absmiddle" alt="SuGA" /> SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning</h1>
+  <p>
+    <a href="https://adityadutt09.github.io/"><strong>Aditya Dutt</strong></a>¹ &middot;
+    <a href="https://rongxuezoe.github.io/"><strong>Rong Xue</strong></a>¹ &middot;
+    <a href="https://personal-site-abc.pages.dev/"><strong>Benjamin J. Kolligs</strong></a>¹ &middot;
+    <a href="https://junjieye.com/"><strong>Junjie Ye</strong></a>¹<sup>,</sup>² &middot;
+    <a href="https://yuliangguo.github.io/"><strong>Yuliang Guo</strong></a>¹<sup>,</sup>†
+  </p>
+  <p>
+    ¹Maven Robotics &emsp; ²University of Southern California &emsp; †Corresponding author
+  </p>
+  <p>
+    <a href="https://arxiv.org/abs/2612.06289"><img src="docs/media/badge-arxiv.svg" alt="arXiv: 2612.06289" /></a>
+    <a href="https://yuliangguo.github.io/suga/"><img src="docs/media/badge-project.svg" alt="Project Page: SuGA" /></a>
+    <a href="https://yuliangguo.github.io/suga/suga_arxiv.pdf"><img src="docs/media/badge-pdf.svg" alt="Paper: PDF" /></a>
+    <a href="https://yuliangguo.github.io/suga/#video"><img src="docs/media/badge-video.svg" alt="Overview Video (4:40)" /></a>
+  </p>
+  <p>
+    <img src="docs/media/suga-method-teaser.webp" width="49%" alt="SuGA animated surgical method and benchmark payoff" />
+    <img src="docs/media/suga-teaser.webp" width="49%" alt="Autonomous physical bimanual manipulation on YAM-Ultra across Sort Legos, Insert Pens, and Unscrew Caps" />
+  </p>
+  <p>
+    <sub><b>Left:</b> Online 4-D gradient alignment drives forward task–flow scheduling and backward modular gating + routed LoRA with <b>0% inference overhead</b>. <b>Right:</b> One consolidated SuGA policy autonomously executing <i>Sort Legos</i>, <i>Insert Pens</i>, and <i>Unscrew Caps</i> on physical bimanual YAM-Ultra.</sub>
+  </p>
+</div>
 
-[Paper and project page](https://yuliangguo.github.io/suga)
+---
 
-This first release covers **OpenPI π0.5 on ABC-Sim**: local post-training on five tasks and closed-loop evaluation with training-time Real-Time Chunking (RTC). It reads the official ABC `sim_224` data directly and uses the official simulator for scenes, control, randomization and scoring. No model weights, datasets or simulator assets are bundled.
+In robot post-training, can one multi-task policy match—or beat—separate task specialists? **SuGA** (**Su**rgical **G**radient **A**lignment) rescues multi-task skill collapse and surpasses single-task specialists inside **one consolidated policy** with **zero inference overhead**:
+
+- **Is multi-task post-training solved?** Not by naive pooling—jointly fine-tuning flow-matching policies routinely collapses high-precision skills while leaving cross-task transfer unrealized.
+- **How to measure?** Cross-task transfer flips sign across denoising noise levels *t* and clashes locally inside specific modules *m* even when whole-model gradients appear aligned; SuGA explicitly tracks mutual synergy and conflict via an online **4-D task &times; task &times; flow-noise &times; module** alignment probe.
+- **How to control?** Unified gradient alignment guides both a parameter-free **forward task–flow curriculum** (harvesting high-noise synergy under no-regression constraints) and **backward module-wise gradient gating with task-routed LoRA** (shielding shared weights when module gradients oppose).
+
+> [!NOTE]
+> **Release Scope:** This first code release covers **OpenPI &pi;<sub>0.5</sub> on ABC-Sim**: local post-training on five bimanual tasks and closed-loop evaluation with training-time Real-Time Chunking (RTC). It reads official ABC `sim_224` data directly and uses the official simulator for scenes, control, randomization, and scoring (no model weights, datasets, or simulator assets bundled).
+
+## Method & Benchmark Overview
+
+<div align="center">
+
+<p>
+  <img src="docs/media/suga-training-loop.svg" width="96%" alt="SuGA closed-loop online training architecture: periodic alignment probes update forward task-flow sampling and backward module-wise gradient gates" />
+</p>
+
+<p>
+  <img src="docs/media/suga-overall-results.svg" width="98%" alt="Cross-backbone and cross-benchmark summary across ABC-Sim, RoboTwin 2.0, and physical ABC-Real" />
+</p>
+
+</div>
 
 ## Setup
 
@@ -59,7 +105,7 @@ get_task hang_mug_on_mug_rack sim_hang_the_mug_on_the_mug_rack
 
 ## Train locally
 
-The [RTC recipe](configs/pi05_abc_sim_rtc.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
+The [SuGA + RTC preset](configs/pi05_abc_sim_rtc.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
 
 ```bash
 .venv-pi05/bin/torchrun --standalone --nproc-per-node=8 -m suga.train \
@@ -73,7 +119,15 @@ The reference budget is 40,000 steps and 256 samples per optimizer step (32 per 
 
 On a 32 GB GPU, the full five-task rank-64 optimizer state may not fit even at batch size one. For a five-task smoke, lower `lora_rank` and `lora_alpha` to `8` in a copy of the recipe and add `--probe-offload-optimizer` to move AdamW state to host memory during probes. Use the unmodified recipe for the reference run.
 
-Use `--mode mt` for uniform joint training with the same RTC and no SuGA controller, adapters or gradient gates. Use `--mode mt --tasks <task> --steps 20000` for a single-task baseline. Set `rtc_max_prefix = 0` in a copy of the TOML recipe to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
+The [MT + RTC preset](configs/pi05_abc_sim_rtc_mt.toml) uses the same seed, training budget, optimizer, RTC, and held-out validation settings. It samples tasks uniformly and does not use SuGA probes, adapters, or gradient gates. The preset selects `mt` without a `--mode` flag:
+
+```bash
+.venv-pi05/bin/torchrun --standalone --nproc-per-node=8 -m suga.train \
+  --config configs/pi05_abc_sim_rtc_mt.toml \
+  --data-root data --base-weights weights/pi05_base/model.safetensors --output runs/mt
+```
+
+Add `--tasks <task> --steps 20000` to the MT command for a single-task baseline. Set `rtc_max_prefix = 0` in a copy of either preset to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
 
 ### Optional Weights & Biases logging
 
@@ -86,9 +140,9 @@ uv pip install --python "$PI_PY" -e "$ROOT[wandb]"
 
 W&B uses your login's default workspace unless you set `WANDB_ENTITY`. On a headless machine, you can authenticate with `WANDB_API_KEY` from your environment, or collect logs without credentials by setting `WANDB_MODE=offline` and running `wandb sync` on the offline run directory later. If syncing from a different machine, use the same W&B SDK version that recorded the run. The repository does not specify an account, team, or API key.
 
-The tracker records the recipe, task list, GPU count, mean training loss across GPUs, and learning rate. It does not upload probes, checkpoints, data, code, or console logs. Raw probe influence scores, EMAs, task/time probabilities, and gradient gates stay in `curriculum.jsonl`.
+The tracker records the recipe, task list, GPU count, mean training loss across GPUs, and learning rate. Rank-zero console output appears in the run's Logs tab; set `WANDB_CONSOLE=off` to keep it local. It does not upload checkpoints, datasets, or source code. Full probe results stay in `curriculum.jsonl` and are not logged as W&B metrics.
 
-Add `--val-tasks put_plastic_bottles_in_bin sweep_away_paper_scraps_from_table` to log aggregate `val/loss`, `val/mse`, and `val/mae` for that held-out subset. Validation uses fixed chunks and noise at the first step, each probe interval, and the final step. `val/loss` uses the training flow objective; MSE and MAE use the one-step denoised estimate of the 14 normalized joint actions, excluding the RTC prefix. The validation subset does not change SuGA's probes over the training task set.
+Add `--val-tasks put_plastic_bottles_in_bin sweep_away_paper_scraps_from_table` to both runs to compare aggregate `val/loss`, `val/mse`, and `val/mae` on the same held-out subset. Validation uses fixed chunks and noise at the first step, every `probe_every` steps, and the final step. `val/loss` uses the training flow objective; MSE and MAE use the one-step denoised estimate of the 14 normalized joint actions, excluding the RTC prefix. The validation subset does not change SuGA's probes over the training task set.
 
 ## Evaluate locally
 
@@ -114,8 +168,18 @@ The client uses ABC's `SimTaskEnv` and starts each world with a fresh policy chu
 
 ## Reproducibility
 
-The recipe follows the π0.5 + RTC run reported in the paper, including its 1,000-step probe cadence, RMS normalization, EMA warmup, and all-module routing/gating. It is not a byte-for-byte export: this MVP reads the public episodes instead of the original converted snapshot, estimates pooled normalization on the training split, and chooses up to 64 episodes per task from public `val_sim` for probes. It uses smaller probe microbatches and caches prefix embeddings across bins rather than the optimized internal prefix KV path. The eval preset above follows the supplied local harness (5 Euler steps and a 15-row execution window); the paper's general recipe lists 10 Euler steps and a 16-row window, both configurable here. Policy noise is seeded per world and chunk. The paper's 58.0% is a reference result, not a result of this release.
+The recipe follows the &pi;<sub>0.5</sub> + RTC run reported in the paper, including its 1,000-step probe cadence, RMS normalization, EMA warmup, and all-module routing/gating. It is not a byte-for-byte export: this MVP reads the public episodes instead of the original converted snapshot, estimates pooled normalization on the training split, and chooses up to 64 episodes per task from public `val_sim` for probes. It uses smaller probe microbatches and caches prefix embeddings across bins rather than the optimized internal prefix KV path. The eval preset above follows the supplied local harness (5 Euler steps and a 15-row execution window); the paper's general recipe lists 10 Euler steps and a 16-row window, both configurable here. Policy noise is seeded per world and chunk. The paper's 58.0% is a reference result, not a result of this release.
 
 Run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PI_PY" -m pytest` for local tests. The base model/tokenizer and ABC code/data/assets are upstream resources; see their [OpenPI](https://github.com/Physical-Intelligence/openpi) and [ABC](https://github.com/amazon-far/abc) terms.
 
-Please cite **SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning** by Aditya Dutt, Rong Xue, Benjamin J. Kolligs, Junjie Ye, and Yuliang Guo.
+## Citation
+
+```bibtex
+@article{dutt2026suga,
+  title   = {SuGA: Surgical Gradient Alignment for Multi-Task Robot Learning},
+  author  = {Dutt, Aditya and Xue, Rong and Kolligs, Benjamin J and Ye, Junjie and Guo, Yuliang},
+  journal = {arXiv preprint arXiv:2612.06289},
+  year    = {2026},
+  url     = {https://arxiv.org/abs/2612.06289}
+}
+```

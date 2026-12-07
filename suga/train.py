@@ -28,7 +28,7 @@ def start_wandb(
     world: int,
     val_tasks: tuple[str, ...] = (),
 ):
-    """Track only recipe settings and scalar metrics; W&B owns authentication."""
+    """Track the recipe, scalar metrics, and rank-zero console via W&B."""
     try:
         import wandb
     except ModuleNotFoundError as exc:
@@ -44,7 +44,6 @@ def start_wandb(
         dir=str(output),
         config=config,
         settings=wandb.Settings(
-            console="off",
             disable_git=True,
             disable_code=True,
             host="",

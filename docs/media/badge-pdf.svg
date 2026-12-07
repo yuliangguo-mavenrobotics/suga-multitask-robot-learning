@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="24" role="img" aria-label="Paper: PDF">
+  <title>Paper: PDF</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
+    <stop offset="1" stop-color="#000" stop-opacity=".12"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="110" height="24" rx="4" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="67" height="24" fill="#2f363d"/>
+    <rect x="67" width="43" height="24" fill="#4F83A6"/>
+    <rect width="110" height="24" fill="url(#s)"/>
+  </g>
+  <g transform="translate(6, 4)" fill="#ffffff"><path d="M3 1h6.2L13 4.8V15H3V1zm5.7 1.3V5.3h3L8.7 2.3zM5 7.8h6v1.3H5V7.8zm0 2.5h6v1.3H5v-1.3zm0 2.5h4.2v1.3H5v-1.3z"/></g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text x="43.0" y="16.3" fill="#010101" fill-opacity=".35">Paper</text>
+    <text x="43.0" y="15.5">Paper</text>
+    <text x="88.5" y="16.3" font-weight="bold" fill="#010101" fill-opacity=".35">PDF</text>
+    <text x="88.5" y="15.5" font-weight="bold">PDF</text>
+  </g>
+</svg>
