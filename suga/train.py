@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 from suga.recipe import TASKS, Recipe
 
@@ -26,9 +27,8 @@ def start_wandb(
     recipe: Recipe,
     tasks: tuple[str, ...],
     world: int,
-    val_tasks: tuple[str, ...] = (),
 ):
-    """Track the recipe, scalar metrics, and rank-zero console via W&B."""
+    """Track the recipe, metrics, and rank-zero console via W&B."""
     try:
         import wandb
     except ModuleNotFoundError as exc:
@@ -36,9 +36,12 @@ def start_wandb(
             raise
         raise RuntimeError("Install the optional suga-abc-sim[wandb] extra to use --wandb-project.") from exc
 
-    config = {"recipe": asdict(recipe), "tasks": list(tasks), "world_size": world}
-    if val_tasks:
-        config["validation_tasks"] = list(val_tasks)
+    config = {
+        "recipe": asdict(recipe),
+        "tasks": list(tasks),
+        "world_size": world,
+        "validation_tasks": list(tasks) if recipe.val_every else [],
+    }
     return wandb.init(
         project=project,
         dir=str(output),
@@ -62,7 +65,7 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel
 
-    from suga.abc_data import TaskData, sample_batch, training_quantiles
+    from suga.abc_data import open_training_data, sample_batch, training_quantiles
     from suga.checkpoint import (
         MODEL_FILE,
         OPTIMIZER_FILE,
@@ -74,8 +77,10 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
     from suga.controller import Curriculum, draw_flow
     from suga.lora import MODULES, install_gates
     from suga.pi05 import ABCInputs
-    from suga.probe import align, corruption, rng_seed, validate_subset
+    from suga.plots import sampling_media
+    from suga.probe import align, corruption, rng_seed
     from suga.recipe import JOINT_DIM
+    from suga.validation import validate
 
     # torchrun owns these runtime variables. No training knobs come from the environment.
     rank = int(os.environ.get("RANK", "0"))
@@ -100,8 +105,6 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
         saved and any(step > saved.step for step in existing)
     ):
         raise FileExistsError("This output contains training beyond the starting step. Pick a new --output.")
-    val_tasks = tuple(args.val_tasks)
-    val_indices = tuple(tasks.index(task) for task in val_tasks)
     with ExitStack() as cleanup:
         if world > 1:
             dist.init_process_group("nccl", device_id=device)
@@ -111,19 +114,10 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
             args.output.mkdir(parents=True, exist_ok=True)
             if args.wandb_project:
                 tracker = cleanup.enter_context(
-                    start_wandb(args.wandb_project, args.output, recipe, tasks, world, val_tasks)
+                    start_wandb(args.wandb_project, args.output, recipe, tasks, world)
                 )
         adapting = recipe.mode == "suga"
-        datasets = [
-            TaskData.open(
-                args.data_root / task,
-                recipe.horizon,
-                recipe.probe_episodes if adapting or i in val_indices else 0,
-                recipe.seed + i,
-                train_limit=args.max_train_episodes,
-            )
-            for i, task in enumerate(tasks)
-        ]
+        datasets = open_training_data(args.data_root, tasks, recipe, args.max_train_episodes)
         if saved:
             quantiles = saved.quantiles
         else:
@@ -202,7 +196,7 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
                 log_step = step == 1 or step % args.log_every == 0
                 if rank == 0 and log_step:
                     print(f"step={step} local_task={tasks[task]} loss={loss.item():.5g}", flush=True)
-                metrics: dict[str, float] = {}
+                metrics: dict[str, Any] = {}
                 if args.wandb_project and (log_step or step == recipe.steps):
                     total_loss = loss.detach().float().clone()
                     if world > 1:
@@ -210,7 +204,8 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
                     if tracker is not None:
                         metrics.update({"train/loss": total_loss.item() / world, "train/lr": lr})
                 del loss, obs, image, state, joints, actions, noise, lengths, prefix_noise
-                if adapting and step % recipe.probe_every == 0:
+                probe_step = adapting and step % recipe.probe_every == 0
+                if probe_step:
                     if args.probe_offload_optimizer:
                         for state in optimizer.state.values():
                             for key, value in state.items():
@@ -245,16 +240,19 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
                         dist.broadcast(values, src=0)
                         table = values.cpu().numpy()
                         curriculum.joint, curriculum.gates = table[:, : recipe.bins], table[:, recipe.bins :]
-                if val_indices and (step in (1, recipe.steps) or step % recipe.probe_every == 0):
+                if recipe.val_every and (step in (1, recipe.steps) or step % recipe.val_every == 0):
+                    val = validate(model, inputs, datasets, tasks, recipe, workers, rank, world)
                     if rank == 0:
-                        val = validate_subset(model, inputs, datasets, tasks, val_indices, recipe, workers)
                         print(
                             f"validation={step} " + " ".join(f"{k}={v:.5g}" for k, v in val.items()),
                             flush=True,
                         )
                         metrics.update(val)
-                    if world > 1:
-                        dist.barrier()
+                if tracker is not None and probe_step:
+                    try:
+                        metrics.update(sampling_media(args.output, step, tasks, curriculum))
+                    except Exception as exc:
+                        print(f"probe={step} could not create grad_align plots: {exc}", flush=True)
                 if tracker is not None and metrics:
                     tracker.log(metrics, step=step, commit=True)
                 if step % recipe.save_every == 0 or step == recipe.steps:
@@ -289,7 +287,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tasks", choices=tuple(TASKS), nargs="+", default=tuple(TASKS))
     parser.add_argument(
-        "--mode", choices=("suga", "mt"), help="Uniform MT or full SuGA. One task with mt is ST."
+        "--mode", choices=("suga", "mt", "st"), help="Full SuGA, uniform multi-task, or single-task training."
     )
     parser.add_argument("--steps", type=int)
     parser.add_argument("--batch-size", type=int, help="Training batch per GPU.")
@@ -303,28 +301,40 @@ def main() -> None:
     )
     parser.add_argument("--data-workers", type=int, default=8, help="Video decoding threads per GPU.")
     parser.add_argument("--log-every", type=int, default=50)
-    parser.add_argument(
-        "--val-tasks",
-        choices=tuple(TASKS),
-        nargs="+",
-        default=(),
-        help="Log aggregate validation metrics for these training tasks at probe cadence.",
+    validation = parser.add_mutually_exclusive_group()
+    validation.add_argument(
+        "--val-every", type=int, help="Optimizer steps between all-task validation passes."
     )
-    parser.add_argument("--wandb-project", metavar="PROJECT", help="Opt in to scalar W&B logging.")
+    validation.add_argument(
+        "--no-validation",
+        dest="val_every",
+        action="store_const",
+        const=0,
+        help="Skip reporting validation and use the full probe pool (legacy behavior).",
+    )
+    parser.add_argument("--val-batch-size", type=int, help="Validation batch per GPU.")
+    parser.add_argument("--val-batches", type=int, help="Validation batches per task, across GPUs.")
+    parser.add_argument("--wandb-project", metavar="PROJECT", help="Opt in to W&B metrics, logs, and plots.")
     parser.add_argument(
         "--model-only", action="store_true", help="Save inference checkpoints without optimizer state."
     )
     args = parser.parse_args()
     recipe = Recipe.load(args.config) if args.config is not None else Recipe()
-    changes = {
-        key: getattr(args, key) for key in ("mode", "steps", "batch_size", "probe_every", "probe_batch_size")
-    }
-    recipe = replace(recipe, **{key: value for key, value in changes.items() if value is not None})
+    overrides = (
+        "mode",
+        "steps",
+        "batch_size",
+        "probe_every",
+        "probe_batch_size",
+        "val_every",
+        "val_batch_size",
+        "val_batches",
+    )
+    changes = {key: getattr(args, key) for key in overrides if getattr(args, key) is not None}
+    recipe = replace(recipe, **changes)
     tasks = tuple(args.tasks)
     try:
         recipe.validate(tasks)
-        if len(set(args.val_tasks)) != len(args.val_tasks) or not set(args.val_tasks) <= set(tasks):
-            raise ValueError("--val-tasks must be a distinct subset of --tasks.")
         if min(args.data_workers, args.log_every) < 1 or (
             args.max_train_episodes is not None and args.max_train_episodes < 1
         ):

@@ -13,7 +13,7 @@ dependencies = ["numpy>=1.26,<3"]
 [project.optional-dependencies]
 train = ["av>=14", "safetensors>=0.5", "scipy>=1.12"]
 test = ["pytest>=8", "ruff>=0.11"]
-wandb = ["wandb>=0.28,<1"]
+wandb = ["wandb>=0.28,<1", "matplotlib>=3.8,<4"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["suga"]

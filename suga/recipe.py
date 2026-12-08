@@ -52,6 +52,12 @@ class Recipe:
     ema_warmup: int = 3
     gate_tau: float = 2.0
     gate_floor: float = 0.5
+    val_every: int = 500  # zero disables reporting and its episode reservation
+    val_batch_size: int = 32
+    val_batches: int = 16
+    val_episodes: int = 32
+    val_denoise_steps: int = 10
+    val_rtc_prefix_noise: float = 0.05
 
     @classmethod
     def load(cls, path: Path) -> "Recipe":
@@ -63,8 +69,12 @@ class Recipe:
         """Reject invalid or incompatible training options."""
         if not tasks or len(set(tasks)) != len(tasks) or any(t not in TASKS for t in tasks):
             raise ValueError("Select distinct ABC-Sim tasks.")
-        if self.mode not in ("suga", "mt") or (self.mode == "suga" and len(tasks) < 2):
-            raise ValueError("Use mode=suga for at least two tasks or mode=mt for a uniform baseline.")
+        if self.mode not in ("suga", "mt", "st"):
+            raise ValueError("Select mode=suga, mode=mt, or mode=st.")
+        if self.mode == "suga" and len(tasks) < 2:
+            raise ValueError("mode=suga requires at least two tasks.")
+        if self.mode == "st" and len(tasks) != 1:
+            raise ValueError("mode=st requires exactly one task; pass --tasks <task>.")
         if self.seed < 0 or self.warmup_steps < 0:
             raise ValueError("seed and warmup_steps must be nonnegative.")
         if (
@@ -84,6 +94,13 @@ class Recipe:
             < 1
         ):
             raise ValueError("Step, batch, horizon, rank and probe counts must be positive.")
+        if (
+            self.val_every < 0
+            or min(self.val_batch_size, self.val_batches, self.val_episodes, self.val_denoise_steps) < 1
+        ):
+            raise ValueError("Validation cadence must be nonnegative and validation counts must be positive.")
+        if not math.isfinite(self.val_rtc_prefix_noise) or self.val_rtc_prefix_noise < 0:
+            raise ValueError("Validation RTC prefix noise must be finite and nonnegative.")
         if not 0 <= self.rtc_max_prefix <= self.horizon:
             raise ValueError("rtc_max_prefix must be between zero (off) and the horizon.")
         numbers = (

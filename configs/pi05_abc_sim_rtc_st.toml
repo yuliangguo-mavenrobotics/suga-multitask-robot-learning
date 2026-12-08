@@ -1,0 +1,25 @@
+# π0.5 + RTC single-task baseline. Pass exactly one ABC-Sim task with --tasks.
+mode = "st"
+seed = 42
+steps = 20000
+batch_size = 32 # per GPU; 128 total on 4 GPUs
+horizon = 30
+warmup_steps = 1000
+lr = 5e-5
+min_lr = 5e-6
+weight_decay = 1e-6
+grad_clip = 1.0
+save_every = 10000
+
+rtc_max_prefix = 8 # sample lengths 0 through 7
+rtc_prefix_noise = 0.02
+bins = 8 # uniform weights over equal-mass flow-time bins
+
+# Use the same held-out split rules as MT, with validation on the selected task.
+probe_episodes = 64
+val_every = 500
+val_batch_size = 32 # per GPU
+val_batches = 16 # split across GPUs
+val_episodes = 32 # cap from the public val_sim split
+val_denoise_steps = 10
+val_rtc_prefix_noise = 0.05

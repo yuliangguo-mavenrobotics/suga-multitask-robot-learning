@@ -227,8 +227,21 @@ class Pi05(PI0Pytorch):
         self, observation: Observation, noise: Tensor, prefix_actions: Tensor | None, steps: int
     ) -> Tensor:
         """Euler-denoise a fresh chunk or pin the supplied in-flight actions."""
-        if prefix_actions is None:
-            return self.sample_actions(noise.device, observation, noise=noise, num_steps=steps)
+        gemma = self.paligemma_with_expert
+        configs = (gemma.paligemma.language_model.config, gemma.gemma_expert.model.config)
+        implementations = [config._attn_implementation for config in configs]
+        try:
+            if prefix_actions is None:
+                return self.sample_actions(noise.device, observation, noise=noise, num_steps=steps)
+            return self._sample_rtc_chunk(observation, noise, prefix_actions, steps)
+        finally:
+            # The cached OpenPI sampling path switches attention implementations in place.
+            for config, implementation in zip(configs, implementations, strict=True):
+                config._attn_implementation = implementation
+
+    def _sample_rtc_chunk(
+        self, observation: Observation, noise: Tensor, prefix_actions: Tensor, steps: int
+    ) -> Tensor:
         prefix, valid, blocks = self.encode(observation, augment=False)
         mask = self._prepare_attention_masks_4d(make_att_2d_masks(valid, blocks))
         self.paligemma_with_expert.paligemma.language_model.config._attn_implementation = "eager"

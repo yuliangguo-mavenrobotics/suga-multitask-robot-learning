@@ -1,4 +1,5 @@
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -57,3 +58,20 @@ def test_resume_preserves_optimizer_and_curriculum_warmup(tmp_path: Path) -> Non
     curriculum.update(scores, modules)
     np.testing.assert_allclose(resumed.joint, curriculum.joint)
     assert resumed.gates.max() < 1
+
+
+def test_legacy_checkpoint_keeps_full_probe_pool_on_resume(tmp_path: Path) -> None:
+    recipe = Recipe()
+    legacy_recipe = {key: value for key, value in asdict(recipe).items() if not key.startswith("val_")}
+    payload = {
+        "format": 1,
+        "recipe": legacy_recipe,
+        "tasks": list(TASKS),
+        "quantiles": [[0.0] * (2 * JOINT_DIM), [1.0] * (2 * JOINT_DIM)],
+        "step": 1000,
+        "world_size": 8,
+        "train_episode_limit": None,
+        "controller": {},
+    }
+    (tmp_path / "checkpoint.json").write_text(json.dumps(payload))
+    assert Checkpoint.load(tmp_path).recipe == replace(recipe, val_every=0)

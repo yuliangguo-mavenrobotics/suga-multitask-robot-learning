@@ -38,6 +38,8 @@ class Checkpoint:
         data = json.loads((root / "checkpoint.json").read_text())
         if data.pop("format") != 1:
             raise ValueError(f"{root}: unsupported SuGA checkpoint format.")
+        # Older checkpoints used the full probe pool, without a separate reporting split.
+        data["recipe"].setdefault("val_every", 0)
         data["recipe"] = Recipe(**data["recipe"])
         data["tasks"] = tuple(data["tasks"])
         data["recipe"].validate(data["tasks"])

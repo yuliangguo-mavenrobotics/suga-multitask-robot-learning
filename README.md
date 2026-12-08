@@ -105,17 +105,17 @@ get_task hang_mug_on_mug_rack sim_hang_the_mug_on_the_mug_rack
 
 ## Train locally
 
-The [SuGA + RTC preset](configs/pi05_abc_sim_rtc.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
+The [SuGA + RTC preset](configs/pi05_abc_sim_rtc_mt_suga.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
 
 ```bash
 .venv-pi05/bin/torchrun --standalone --nproc-per-node=8 -m suga.train \
-  --config configs/pi05_abc_sim_rtc.toml \
+  --config configs/pi05_abc_sim_rtc_mt_suga.toml \
   --data-root data --base-weights weights/pi05_base/model.safetensors --output runs/suga
 ```
 
 Every 1,000 steps, SuGA probes each task with four batches of 16 held-out chunks (64 chunks per task; episodes can repeat across batches). The source gradient for each flow-time bin uses 16 training chunks.
 
-The reference budget is 40,000 steps and 256 samples per optimizer step (32 per GPU). Full fine-tuning needs substantial GPU memory. For one GPU, run `"$PI_PY" -m suga.train` and adjust `--batch-size` and `--probe-batch-size` separately to fit. To smoke-test training and probing, add `--steps 1 --batch-size 1 --probe-every 1 --probe-batch-size 1 --max-train-episodes 2 --model-only`, and optionally select two downloaded tasks with `--tasks`. Smoke checkpoints are not useful for measuring task success.
+The reference budget is 40,000 steps and 256 samples per optimizer step (32 per GPU). Full fine-tuning needs substantial GPU memory. For one GPU, run `"$PI_PY" -m suga.train` and adjust `--batch-size`, `--probe-batch-size`, and `--val-batch-size` separately to fit. To smoke-test training, probing, and validation, add `--steps 1 --batch-size 1 --probe-every 1 --probe-batch-size 1 --val-batch-size 1 --val-batches 1 --max-train-episodes 2 --model-only`, and optionally select two downloaded tasks with `--tasks`. Smoke checkpoints are not useful for measuring task success.
 
 On a 32 GB GPU, the full five-task rank-64 optimizer state may not fit even at batch size one. For a five-task smoke, lower `lora_rank` and `lora_alpha` to `8` in a copy of the recipe and add `--probe-offload-optimizer` to move AdamW state to host memory during probes. Use the unmodified recipe for the reference run.
 
@@ -127,7 +127,26 @@ The [MT + RTC preset](configs/pi05_abc_sim_rtc_mt.toml) uses the same seed, trai
   --data-root data --base-weights weights/pi05_base/model.safetensors --output runs/mt
 ```
 
-Add `--tasks <task> --steps 20000` to the MT command for a single-task baseline. Set `rtc_max_prefix = 0` in a copy of either preset to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
+The [single-task + RTC preset](configs/pi05_abc_sim_rtc_st.toml) trains for 20,000 steps with a global batch of 128 on four GPUs (32 per GPU). It uses the MT optimizer and RTC settings without SuGA. Select exactly one task with `--tasks` and use a separate output directory for each run:
+
+```bash
+.venv-pi05/bin/torchrun --standalone --nproc-per-node=4 -m suga.train \
+  --config configs/pi05_abc_sim_rtc_st.toml --tasks put_plastic_bottles_in_bin \
+  --data-root data --base-weights weights/pi05_base/model.safetensors \
+  --output runs/st/put_plastic_bottles_in_bin
+```
+
+Set `rtc_max_prefix = 0` in a copy of any preset to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
+
+### Held-out validation
+
+All three presets validate every selected task at step 1, every 500 steps, and at the final step. Each pass uses the same 512 chunks per task (16 batches of 32 distributed across GPUs) and fixed noise. The task keys are `val/<task>/loss` and `val/<task>/mse`, with `bottles`, `sweep`, `turn_mug`, `plates`, and `hang` as the default labels. Aggregate `val/loss`, `val/mse`, and `val/mae` weight each task equally.
+
+Loss uses the training flow objective on the uncommitted suffix. MSE and MAE compare actions from 10 Euler denoising steps against the original 14 joint commands in simulator units; neither the RTC prefix nor model padding is scored. For RTC, both calculations condition on a fixed midpoint prefix (4 rows by default) with 0.05 normalized noise on the real joint channels. These metrics measure held-out action prediction, not closed-loop success.
+
+SuGA and MT reserve identical reporting episodes from `val_sim`, disjoint from SuGA's probes. The caps are 64 probe and 32 reporting episodes per task. Smaller splits are divided proportionally: sweeping uses 37 probe and 18 reporting episodes. Neither pool contributes to training normalization.
+
+Remove `--val-tasks` from older launch commands; validation now follows `--tasks`. For an exact resume from a checkpoint saved before separate reporting was introduced, pass `--no-validation` to retain the old probe pool. The previous subset metrics for MSE and MAE used a one-step normalized estimate and are not directly comparable.
 
 ### Optional Weights & Biases logging
 
@@ -140,9 +159,9 @@ uv pip install --python "$PI_PY" -e "$ROOT[wandb]"
 
 W&B uses your login's default workspace unless you set `WANDB_ENTITY`. On a headless machine, you can authenticate with `WANDB_API_KEY` from your environment, or collect logs without credentials by setting `WANDB_MODE=offline` and running `wandb sync` on the offline run directory later. If syncing from a different machine, use the same W&B SDK version that recorded the run. The repository does not specify an account, team, or API key.
 
-The tracker records the recipe, task list, GPU count, mean training loss across GPUs, and learning rate. Rank-zero console output appears in the run's Logs tab; set `WANDB_CONSOLE=off` to keep it local. It does not upload checkpoints, datasets, or source code. Full probe results stay in `curriculum.jsonl` and are not logged as W&B metrics.
+The tracker records the recipe, task list, GPU count, training loss, learning rate, and held-out validation metrics. Rank-zero console output appears in the run's Logs tab; set `WANDB_CONSOLE=off` to keep it local. It does not upload checkpoints, datasets, or source code.
 
-Add `--val-tasks put_plastic_bottles_in_bin sweep_away_paper_scraps_from_table` to both runs to compare aggregate `val/loss`, `val/mse`, and `val/mae` on the same held-out subset. Validation uses fixed chunks and noise at the first step, every `probe_every` steps, and the final step. `val/loss` uses the training flow objective; MSE and MAE use the one-step denoised estimate of the 14 normalized joint actions, excluding the RTC prefix. The validation subset does not change SuGA's probes over the training task set.
+At each SuGA probe, `grad_align/task_probabilities` shows a bar chart of uniform versus deployed task sampling. `grad_align/task_conditional_flow_distributions` shows each task's deployed noise schedule as density curves in baseline quantile and physical flow time. The PNGs are also saved under `grad_align/` in the run output. Full probe results stay in `curriculum.jsonl` for debugging; MT and ST do not run probes or log these plots.
 
 ## Evaluate locally
 

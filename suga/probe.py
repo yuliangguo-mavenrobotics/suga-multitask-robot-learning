@@ -10,8 +10,8 @@ from torch import Tensor
 from suga.abc_data import TaskData, sample_batch
 from suga.controller import Array, quantile_to_flow
 from suga.lora import MODULES, probe_parameters
-from suga.pi05 import ABCInputs, Pi05, postfix_mean
-from suga.recipe import JOINT_DIM, TASKS, Recipe
+from suga.pi05 import ABCInputs, Pi05
+from suga.recipe import TASKS, Recipe
 
 
 def corruption(actions: Tensor, recipe: Recipe, seed: int) -> tuple[Tensor, Tensor, Tensor]:
@@ -23,61 +23,6 @@ def corruption(actions: Tensor, recipe: Recipe, seed: int) -> tuple[Tensor, Tens
     )
     prefix_noise = torch.randn(actions.shape, generator=rng, device=actions.device) * recipe.rtc_prefix_noise
     return noise, lengths, prefix_noise
-
-
-def validation_errors(error: Tensor, time: Tensor, postfix: Tensor) -> Tensor:
-    """Return flow loss and one-step normalized action MSE/MAE without padded joints."""
-    # x_t - t * predicted_velocity differs from the clean action by -t * error.
-    action_error = error[..., :JOINT_DIM] * time[:, None, None]
-    return torch.stack(
-        (
-            postfix_mean(error.square(), postfix),
-            postfix_mean(action_error.square(), postfix),
-            postfix_mean(action_error.abs(), postfix),
-        )
-    )
-
-
-@torch.no_grad()
-def validate_subset(
-    model: Pi05,
-    inputs: ABCInputs,
-    datasets: list[TaskData],
-    tasks: tuple[str, ...],
-    selected: tuple[int, ...],
-    recipe: Recipe,
-    workers: Executor,
-) -> dict[str, float]:
-    """Measure the same held-out chunks and flow samples every time."""
-    sums = torch.zeros(3, dtype=torch.float64, device=inputs.device)
-    batch_size = recipe.probe_batch_size
-    was_training = model.training
-    model.eval()
-    try:
-        for task in selected:
-            rng = np.random.default_rng([recipe.seed, task, 2])
-            with model.routing.use(task):
-                for _ in range(recipe.probe_val_batches):
-                    image, state, joints = sample_batch(
-                        datasets[task].probe, batch_size, recipe.horizon, rng, workers
-                    )
-                    obs = inputs.observation(image, state, TASKS[tasks[task]][1])
-                    actions = inputs.actions(joints)
-                    quantiles = (np.arange(batch_size) + rng.random(batch_size)) / batch_size
-                    time = torch.as_tensor(
-                        quantile_to_flow(quantiles), device=inputs.device, dtype=torch.float32
-                    )
-                    error, postfix = model.flow_error(
-                        model.encode(obs, augment=False),
-                        actions,
-                        time,
-                        *corruption(actions, recipe, rng_seed(rng)),
-                    )
-                    sums += validation_errors(error, time, postfix)
-    finally:
-        model.train(was_training)
-    means = (sums / (len(selected) * recipe.probe_val_batches)).tolist()
-    return dict(zip(("val/loss", "val/mse", "val/mae"), means, strict=True))
 
 
 def align(

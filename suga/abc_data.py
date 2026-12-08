@@ -2,7 +2,7 @@
 
 import json
 from concurrent.futures import Executor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
@@ -10,7 +10,7 @@ import av
 import numpy as np
 from numpy.typing import NDArray
 
-from suga.recipe import CAMERAS, FPS, IMAGE_HEIGHT, IMAGE_SHAPE, IMAGE_WIDTH, JOINT_DIM
+from suga.recipe import CAMERAS, FPS, IMAGE_HEIGHT, IMAGE_SHAPE, IMAGE_WIDTH, JOINT_DIM, Recipe
 
 STATE_ACTION = "states_actions.bin"
 VIDEO = "combined_camera-images-rgb.mp4"
@@ -87,27 +87,39 @@ def decode_frame(path: Path, frame_index: int) -> Images:
 
 @dataclass
 class TaskData:
-    """Separate training and held-out probe pools for a task."""
+    """Disjoint episode pools for training, SuGA probes, and reporting validation."""
 
     train: list[Episode]
     probe: list[Episode]
+    val: list[Episode] = field(default_factory=list)
 
     @classmethod
     def open(
-        cls, root: Path, horizon: int, probe_limit: int, seed: int, train_limit: int | None = None
+        cls,
+        root: Path,
+        horizon: int,
+        probe_limit: int,
+        seed: int,
+        train_limit: int | None = None,
+        *,
+        val_limit: int = 0,
     ) -> "TaskData":
-        """Use only the official train split for updates and val split for probes."""
+        """Use train_sim for updates and partition val_sim for probes and reporting."""
+        if min(probe_limit, val_limit) < 0:
+            raise ValueError("Held-out episode limits must be nonnegative.")
         if not (root / "train_sim").is_dir():
             root = root / "sim"
         train = sorted((root / "train_sim").glob("episode_*"))
-        probe = sorted((root / "val_sim").glob("episode_*"))
-        if {p.name for p in train} & {p.name for p in probe}:
+        holdout = sorted((root / "val_sim").glob("episode_*"))
+        if {p.name for p in train} & {p.name for p in holdout}:
             raise ValueError(f"{root}: an episode appears in both train_sim and val_sim.")
 
-        def eligible(paths: list[Path], limit: int | None, split_seed: int) -> list[Episode]:
+        def eligible(
+            paths: list[Path], limit: int | None, split_seed: int, *, shuffle: bool = False
+        ) -> list[Episode]:
             if limit == 0:
                 return []
-            if limit is not None and len(paths) > limit:
+            if shuffle or (limit is not None and len(paths) > limit):
                 order = np.random.default_rng(split_seed).permutation(len(paths))
                 paths = [paths[i] for i in order]
             accepted = []
@@ -117,13 +129,41 @@ class TaskData:
                     accepted.append(episode)
                     if len(accepted) == limit:
                         break
-            return sorted(accepted, key=lambda ep: ep.path)
+            return accepted
 
         training = eligible(train, train_limit, seed)
-        validation = eligible(probe, probe_limit, seed + 1)
-        if not training or (probe_limit and not validation):
-            raise ValueError(f"{root}: no complete chunks in a required ABC split.")
-        return cls(training, validation)
+        if not training:
+            raise ValueError(f"{root}: no complete chunks in train_sim.")
+        total_limit = probe_limit + val_limit
+        heldout = eligible(holdout, total_limit, seed + 1, shuffle=val_limit > 0)
+        required = int(probe_limit > 0) + int(val_limit > 0)
+        if len(heldout) < required:
+            reason = "disjoint probe and reporting pools" if required == 2 else "the held-out pool"
+            raise ValueError(
+                f"{root}: val_sim needs {required} episode(s) with complete chunks for {reason}."
+            )
+        # Scale the allocation down on smaller splits, keeping at least one episode per requested pool.
+        nval = max(1, len(heldout) * val_limit // total_limit) if val_limit else 0
+        nprobe = len(heldout) - nval
+        return cls(
+            sorted(training, key=lambda ep: ep.path),
+            sorted(heldout[:nprobe], key=lambda ep: ep.path),
+            sorted(heldout[nprobe:], key=lambda ep: ep.path),
+        )
+
+
+def open_training_data(
+    root: Path, tasks: tuple[str, ...], recipe: Recipe, train_limit: int | None = None
+) -> list[TaskData]:
+    """Reserve the same reporting episodes for matched MT and SuGA runs."""
+    probe_limit = recipe.probe_episodes if recipe.val_every or recipe.mode == "suga" else 0
+    val_limit = recipe.val_episodes if recipe.val_every else 0
+    return [
+        TaskData.open(
+            root / task, recipe.horizon, probe_limit, recipe.seed + i, train_limit, val_limit=val_limit
+        )
+        for i, task in enumerate(tasks)
+    ]
 
 
 def sample_batch(

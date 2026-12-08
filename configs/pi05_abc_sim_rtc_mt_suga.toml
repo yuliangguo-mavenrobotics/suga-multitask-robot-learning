@@ -19,7 +19,7 @@ rtc_prefix_noise = 0.02
 probe_every = 1000
 probe_batch_size = 16
 probe_val_batches = 4
-probe_episodes = 64 # per task, from the public val_sim split
+probe_episodes = 64 # cap per task, disjoint from reporting validation
 bins = 8
 tau = 1.0
 allowed_regression = 0.0
@@ -28,3 +28,11 @@ ema_decay = 0.8
 ema_warmup = 3
 gate_tau = 2.0
 gate_floor = 0.5
+
+# Independent all-task reporting validation, matched to the MT preset.
+val_every = 500
+val_batch_size = 32 # per GPU
+val_batches = 16 # per task, split across GPUs
+val_episodes = 32 # cap per task, from the public val_sim split
+val_denoise_steps = 10
+val_rtc_prefix_noise = 0.05
