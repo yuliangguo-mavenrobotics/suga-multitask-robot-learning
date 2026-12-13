@@ -27,13 +27,16 @@
 
 ---
 
-In robot post-training, can one multi-task policy match—or beat—separate task specialists?
+**SuGA** (**Su**rgical **G**radient **A**lignment) rescues multi-task skill collapse and surpasses single-task specialists inside **one consolidated policy**.
 
-**SuGA** (**Su**rgical **G**radient **A**lignment) rescues multi-task skill collapse and surpasses single-task specialists inside **one consolidated policy** with **zero inference overhead**:
-
-- **Is multi-task post-training solved?** Not by naive pooling—jointly fine-tuning flow-matching policies routinely collapses high-precision skills while leaving cross-task transfer unrealized.
-- **How to measure?** Cross-task transfer flips sign across denoising noise levels *t* and clashes locally inside specific modules *m* even when whole-model gradients appear aligned; SuGA explicitly tracks mutual synergy and conflict via an online **4-D task &times; task &times; flow-noise &times; module** alignment probe.
-- **How to control?** Unified gradient alignment guides both a parameter-free **forward task–flow curriculum** (harvesting high-noise synergy under no-regression constraints) and **backward module-wise gradient gating with task-routed LoRA** (shielding shared weights when module gradients oppose).
+- **Is robot multi-task post-training solved?**
+  - Not by naive fine-tuning.
+  - Flow-matching policies routinely collapses high-precision skills while leaving cross-task transfer unrealized.
+- **How to measure?**
+  - SuGA explicitly tracks mutual synergy and conflict via an online task &times; flow-noise &times; gradient alignment probe.
+- **How to control?** Unified gradient alignment guides both
+  - A **forward task–flow curriculum** (harvesting high-noise synergy under no-regression constraints)
+  - A **backward module-wise gradient gating with task-routed LoRA** (shielding shared weights when module gradients oppose).
 
 > [!NOTE]
 > **Release Scope:** This first code release covers **OpenPI &pi;<sub>0.5</sub> on ABC-Sim**: local post-training on five bimanual tasks and closed-loop evaluation with training-time Real-Time Chunking (RTC). It reads official ABC `sim_224` data directly and uses the official simulator for scenes, control, randomization, and scoring (no model weights, datasets, or simulator assets bundled).
