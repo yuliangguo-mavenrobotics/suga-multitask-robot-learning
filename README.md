@@ -32,7 +32,7 @@
 - **Is robot multi-task post-training solved?**
   - Not by naive fine-tuning.
   - Flow-matching policies routinely collapses high-precision skills while leaving cross-task transfer unrealized.
-- **How to measure?**
+- **How to measure the cross-task transfer?**
   - SuGA explicitly tracks mutual synergy and conflict via an online task &times; flow-noise &times; gradient alignment probe.
 - **How to control?** Unified gradient alignment guides both
   - A **forward task–flow curriculum** (harvesting high-noise synergy under no-regression constraints)
