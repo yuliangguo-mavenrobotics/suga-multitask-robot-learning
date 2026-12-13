@@ -7,6 +7,8 @@ name = "suga-abc-sim"
 version = "0.1.0"
 description = "Surgical Gradient Alignment for OpenPI π0.5 on ABC-Sim"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26,<3"]
 

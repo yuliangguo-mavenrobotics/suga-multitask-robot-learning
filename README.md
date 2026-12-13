@@ -199,7 +199,11 @@ For stability, the release presets mask near-clean actions with `flow_loss_min_t
 
 The release reads public ABC episodes directly, estimates pooled normalization on the training split, and uses up to 64 `val_sim` episodes per task for probes. It probes every 1,000 steps rather than the 2,000 listed in Appendix B.1. Evaluation defaults to the paper's 10 Euler steps and 16 actions per window, with 50 seeded worlds per task instead of 100.
 
-Run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PI_PY" -m pytest` for local tests. The base model/tokenizer and ABC code/data/assets are upstream resources; see their [OpenPI](https://github.com/Physical-Intelligence/openpi) and [ABC](https://github.com/amazon-far/abc) terms.
+Run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PI_PY" -m pytest` for local tests.
+
+## License
+
+SuGA code is licensed under the [Apache License 2.0](LICENSE). Third-party code, models, tokenizers, datasets, and simulator assets remain subject to their respective terms. See [OpenPI](https://github.com/Physical-Intelligence/openpi) and [ABC](https://github.com/amazon-far/abc#licenses).
 
 ## Citation
 
