@@ -38,8 +38,9 @@ def align(
 ) -> tuple[Array, Array]:
     """Return (validation, source, bin) and (validation, source, bin, module) alignment.
 
-    Validation microbatches and source cells are split across local DDP
-    ranks. No probe writes model .grad or applies the training-time gates.
+    Target microbatches use unmasked loss; source cells use the training loss mask.
+    Work is split across local DDP ranks. No probe writes model .grad or applies
+    the training-time gates.
     """
     selected = probe_parameters(model)
     params = tuple(p for _, p in selected)
@@ -98,9 +99,17 @@ def align(
                 time = torch.as_tensor(
                     quantile_to_flow((cell + unit) / bins), device=device, dtype=torch.float32
                 )
-                loss = model.flow_loss(prefix, actions, time, noise, lengths, prefix_noise)
+                loss = model.flow_loss(
+                    prefix,
+                    actions,
+                    time,
+                    noise,
+                    lengths,
+                    prefix_noise,
+                    flow_loss_min_time=recipe.flow_loss_min_time,
+                )
                 gradients = torch.autograd.grad(
-                    loss, params, allow_unused=True, retain_graph=cell != cells[-1]
+                    loss, params, allow_unused=True, retain_graph=bool(cell != cells[-1])
                 )
                 for (group, span), gradient in zip(slices, gradients, strict=True):
                     if gradient is not None:

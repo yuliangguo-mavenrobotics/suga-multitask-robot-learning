@@ -2,7 +2,7 @@
 
 import math
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 TASKS = {
@@ -58,12 +58,13 @@ class Recipe:
     val_episodes: int = 32
     val_denoise_steps: int = 10
     val_rtc_prefix_noise: float = 0.05
+    lr_schedule_steps: int | None = None  # final step of cosine decay; None uses steps
+    flow_loss_min_time: float = 0.03  # training/source loss mask; zero disables it
 
-    @classmethod
-    def load(cls, path: Path) -> "Recipe":
-        """Load a TOML recipe, rejecting misspelled keys."""
-        with path.open("rb") as stream:
-            return cls(**tomllib.load(stream))
+    @staticmethod
+    def load(path: Path) -> "Recipe":
+        """Read only the checkpoint-compatible recipe from a training config."""
+        return load_training_config(path)[0]
 
     def validate(self, tasks: tuple[str, ...]) -> None:
         """Reject invalid or incompatible training options."""
@@ -77,6 +78,10 @@ class Recipe:
             raise ValueError("mode=st requires exactly one task; pass --tasks <task>.")
         if self.seed < 0 or self.warmup_steps < 0:
             raise ValueError("seed and warmup_steps must be nonnegative.")
+        if self.lr_schedule_steps is not None and (
+            type(self.lr_schedule_steps) is not int or self.lr_schedule_steps <= self.warmup_steps
+        ):
+            raise ValueError("lr_schedule_steps must be an integer greater than warmup_steps.")
         if (
             min(
                 self.steps,
@@ -103,6 +108,8 @@ class Recipe:
             raise ValueError("Validation RTC prefix noise must be finite and nonnegative.")
         if not 0 <= self.rtc_max_prefix <= self.horizon:
             raise ValueError("rtc_max_prefix must be between zero (off) and the horizon.")
+        if type(self.flow_loss_min_time) not in (int, float) or not 0 <= self.flow_loss_min_time < 1:
+            raise ValueError("flow_loss_min_time must be in [0, 1).")
         numbers = (
             self.lr,
             self.min_lr,
@@ -126,3 +133,24 @@ class Recipe:
             and 0 <= self.gate_floor <= 1
         ):
             raise ValueError("Invalid optimizer, RTC noise, controller or gate values.")
+
+
+DEFAULT_SUGA_RECIPE = Recipe(lr_schedule_steps=40_000, probe_val_batches=8)
+DEFAULT_RECIPES = {
+    "suga": DEFAULT_SUGA_RECIPE,
+    "mt": Recipe(mode="mt", lr_schedule_steps=40_000),
+    "st": Recipe(mode="st", steps=20_000, lr_schedule_steps=20_000),
+}
+
+
+def load_training_config(path: Path, *, mode: str | None = None) -> tuple[Recipe, bool]:
+    """Apply TOML overrides to the mode preset; checkpointing is a launch option only."""
+    with path.open("rb") as stream:
+        values = tomllib.load(stream)
+    configured_mode = values.pop("mode", "suga")
+    if not isinstance(configured_mode, str) or configured_mode not in DEFAULT_RECIPES:
+        raise ValueError("Select mode=suga, mode=mt, or mode=st.")
+    checkpointing = values.pop("gradient_checkpointing", False)
+    if not isinstance(checkpointing, bool):
+        raise ValueError("gradient_checkpointing must be a boolean.")
+    return replace(DEFAULT_RECIPES[mode or configured_mode], **values), checkpointing

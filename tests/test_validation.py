@@ -19,7 +19,14 @@ from suga.recipe import JOINT_DIM, MODEL_DIM, TASKS, Recipe  # noqa: E402
 def test_validation_routes_all_tasks_and_scores_denoised_actions_reproducibly(monkeypatch, rtc_max_prefix):
     tasks = tuple(reversed(TASKS))
     data = [SimpleNamespace(val=[f"val-{i}"]) for i in range(len(tasks))]
-    recipe = replace(Recipe(), val_batch_size=2, val_batches=2, horizon=4, rtc_max_prefix=rtc_max_prefix)
+    recipe = replace(
+        Recipe(),
+        val_batch_size=2,
+        val_batches=2,
+        horizon=4,
+        rtc_max_prefix=rtc_max_prefix,
+        flow_loss_min_time=0.03,
+    )
     prefix_len = rtc_max_prefix // 2
     seen = []
     noise_inputs = []
@@ -75,6 +82,7 @@ def test_validation_routes_all_tasks_and_scores_denoised_actions_reproducibly(mo
     inputs = ABCInputs(quantiles, torch.device("cpu"))
     monkeypatch.setattr(inputs, "observation", lambda image, state, prompt: prompt)
     monkeypatch.setattr(validation, "sample_batch", sample)
+    monkeypatch.setattr(validation, "quantile_to_flow", lambda q: np.full_like(q, 0.01))
     rng_state = torch.get_rng_state()
     numpy_state = np.random.get_state()
     with ThreadPoolExecutor() as workers:

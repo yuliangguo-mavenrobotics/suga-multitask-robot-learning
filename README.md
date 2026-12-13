@@ -27,7 +27,9 @@
 
 ---
 
-In robot post-training, can one multi-task policy match—or beat—separate task specialists? **SuGA** (**Su**rgical **G**radient **A**lignment) rescues multi-task skill collapse and surpasses single-task specialists inside **one consolidated policy** with **zero inference overhead**:
+In robot post-training, can one multi-task policy match—or beat—separate task specialists?
+
+**SuGA** (**Su**rgical **G**radient **A**lignment) rescues multi-task skill collapse and surpasses single-task specialists inside **one consolidated policy** with **zero inference overhead**:
 
 - **Is multi-task post-training solved?** Not by naive pooling—jointly fine-tuning flow-matching policies routinely collapses high-precision skills while leaving cross-task transfer unrealized.
 - **How to measure?** Cross-task transfer flips sign across denoising noise levels *t* and clashes locally inside specific modules *m* even when whole-model gradients appear aligned; SuGA explicitly tracks mutual synergy and conflict via an online **4-D task &times; task &times; flow-noise &times; module** alignment probe.
@@ -36,7 +38,7 @@ In robot post-training, can one multi-task policy match—or beat—separate tas
 > [!NOTE]
 > **Release Scope:** This first code release covers **OpenPI &pi;<sub>0.5</sub> on ABC-Sim**: local post-training on five bimanual tasks and closed-loop evaluation with training-time Real-Time Chunking (RTC). It reads official ABC `sim_224` data directly and uses the official simulator for scenes, control, randomization, and scoring (no model weights, datasets, or simulator assets bundled).
 
-## Method & Benchmark Overview
+## Method Overview
 
 <div align="center">
 
@@ -103,7 +105,7 @@ get_task load_plates_into_dish_rack sim_load_the_plates_into_the_dish_rack
 get_task hang_mug_on_mug_rack sim_hang_the_mug_on_the_mug_rack
 ```
 
-## Train locally
+## Training
 
 The [SuGA + RTC preset](configs/pi05_abc_sim_rtc_mt_suga.toml) uses absolute bimanual YAM joints (14-D), 30 action rows, three letterboxed cameras and a uniform starting task prior. SuGA probes training and disjoint held-out episodes across eight equal-mass flow-time bins; it updates the constrained task/time sampler and four shared-gradient gates. A batch uses one task's rank-64 LoRA bank. Only shared gradients are gated, before DDP reduction. Checkpoints include the task order and normalization, and `curriculum.jsonl` records probe updates.
 
@@ -113,13 +115,15 @@ The [SuGA + RTC preset](configs/pi05_abc_sim_rtc_mt_suga.toml) uses absolute bim
   --data-root data --base-weights weights/pi05_base/model.safetensors --output runs/suga
 ```
 
-Every 1,000 steps, SuGA probes each task with four batches of 16 held-out chunks (64 chunks per task; episodes can repeat across batches). The source gradient for each flow-time bin uses 16 training chunks.
+Every 1,000 steps, SuGA probes each task with eight batches of 16 held-out chunks (128 chunks per task; episodes can repeat across batches). The source gradient for each flow-time bin uses 16 training chunks.
 
-The reference budget is 40,000 steps and 256 samples per optimizer step (32 per GPU). Full fine-tuning needs substantial GPU memory. For one GPU, run `"$PI_PY" -m suga.train` and adjust `--batch-size`, `--probe-batch-size`, and `--val-batch-size` separately to fit. To smoke-test training, probing, and validation, add `--steps 1 --batch-size 1 --probe-every 1 --probe-batch-size 1 --val-batch-size 1 --val-batches 1 --max-train-episodes 2 --model-only`, and optionally select two downloaded tasks with `--tasks`. Smoke checkpoints are not useful for measuring task success.
+Without `--config`, the trainer uses the RTC preset for the selected `--mode` (default: `suga`). SuGA and uniform multi-task training (MT) use 40,000 steps with a global batch of 256 on eight GPUs. Single-task training (ST) uses 20,000 steps with a global batch of 128 on four GPUs. All three use 32 examples per GPU. `--steps` changes the stopping point; use `--lr-schedule-steps` to change the cosine schedule too.
 
-On a 32 GB GPU, the full five-task rank-64 optimizer state may not fit even at batch size one. For a five-task smoke, lower `lora_rank` and `lora_alpha` to `8` in a copy of the recipe and add `--probe-offload-optimizer` to move AdamW state to host memory during probes. Use the unmodified recipe for the reference run.
+For one GPU, run `"$PI_PY" -m suga.train` and adjust `--batch-size`, `--probe-batch-size`, and `--val-batch-size` separately to fit. To smoke-test training, probing, and validation, add `--steps 1 --batch-size 1 --probe-every 1 --probe-batch-size 1 --val-batch-size 1 --val-batches 1 --max-train-episodes 2 --model-only`, and optionally select two downloaded tasks with `--tasks`. Smoke checkpoints are not useful for measuring task success.
 
-The [MT + RTC preset](configs/pi05_abc_sim_rtc_mt.toml) uses the same seed, training budget, optimizer, RTC, and held-out validation settings. It samples tasks uniformly and does not use SuGA probes, adapters, or gradient gates. The preset selects `mt` without a `--mode` flag:
+On a 32 GB GPU, the five-task rank-64 optimizer state may not fit even at batch size one. For a smoke test only, lower `lora_rank` and `lora_alpha` to `8` in a copy of the preset and add `--probe-offload-optimizer` to move AdamW state to host memory during probes.
+
+The [MT + RTC preset](configs/pi05_abc_sim_rtc_mt.toml) shares SuGA's 40,000-step budget, seed, batch size, learning-rate schedule, optimizer, RTC, and held-out validation settings. It samples tasks uniformly and does not use SuGA probes, adapters, or gradient gates. The preset selects `mt` without a `--mode` flag:
 
 ```bash
 .venv-pi05/bin/torchrun --standalone --nproc-per-node=8 -m suga.train \
@@ -136,58 +140,61 @@ The [single-task + RTC preset](configs/pi05_abc_sim_rtc_st.toml) trains for 20,0
   --output runs/st/put_plastic_bottles_in_bin
 ```
 
-Set `rtc_max_prefix = 0` in a copy of any preset to train without RTC. Use `--resume runs/suga/step_010000` in place of `--base-weights` with the recipe saved in the checkpoint (including its probe batch size) and the original GPU count; `--model-only` checkpoints do not support resume.
+To resume training, replace `--base-weights` and its path with `--resume runs/suga/step_010000`. Omit `--config` and recipe overrides to use the saved settings. Keep the same GPU count, task order, and any `--max-train-episodes` limit. Checkpoints saved with `--model-only` lack optimizer state and cannot resume training.
 
 ### Held-out validation
 
-All three presets validate every selected task at step 1, every 500 steps, and at the final step. Each pass uses the same 512 chunks per task (16 batches of 32 distributed across GPUs) and fixed noise. The task keys are `val/<task>/loss` and `val/<task>/mse`, with `bottles`, `sweep`, `turn_mug`, `plates`, and `hang` as the default labels. Aggregate `val/loss`, `val/mse`, and `val/mae` weight each task equally.
+Validation covers every task selected with `--tasks` (all five by default for SuGA and MT). It runs at step 1, every 500 steps, and at the final step, using the same 512 chunks per task and fixed noise. The trainer logs `val/<task>/loss` and `val/<task>/mse` per task and averages `val/loss`, `val/mse`, and `val/mae` equally across tasks.
 
-Loss uses the training flow objective on the uncommitted suffix. MSE and MAE compare actions from 10 Euler denoising steps against the original 14 joint commands in simulator units; neither the RTC prefix nor model padding is scored. For RTC, both calculations condition on a fixed midpoint prefix (4 rows by default) with 0.05 normalized noise on the real joint channels. These metrics measure held-out action prediction, not closed-loop success.
+Loss uses the unmasked flow objective on the uncommitted suffix. MSE and MAE compare actions from 10 Euler denoising steps against the original 14 joint commands in simulator units; neither the RTC prefix nor model padding contributes to MSE or MAE. For RTC, both calculations condition on a fixed midpoint prefix (4 rows by default) with 0.05 normalized noise on the real joint channels. These metrics measure held-out action prediction, not closed-loop success.
 
 SuGA and MT reserve identical reporting episodes from `val_sim`, disjoint from SuGA's probes. The caps are 64 probe and 32 reporting episodes per task. Smaller splits are divided proportionally: sweeping uses 37 probe and 18 reporting episodes. Neither pool contributes to training normalization.
 
-Remove `--val-tasks` from older launch commands; validation now follows `--tasks`. For an exact resume from a checkpoint saved before separate reporting was introduced, pass `--no-validation` to retain the old probe pool. The previous subset metrics for MSE and MAE used a one-step normalized estimate and are not directly comparable.
+### W&B logging (optional)
 
-### Optional Weights & Biases logging
-
-Training is local by default and needs no W&B account. To track a run, install the extra, sign in with your own W&B account or team service account, and add `--wandb-project suga` to the training command:
+Logging is local by default. To enable W&B, run the following once and add `--wandb-project suga` to your training command:
 
 ```bash
 uv pip install --python "$PI_PY" -e "$ROOT[wandb]"
 "$ROOT/.venv-pi05/bin/wandb" login
 ```
 
-W&B uses your login's default workspace unless you set `WANDB_ENTITY`. On a headless machine, you can authenticate with `WANDB_API_KEY` from your environment, or collect logs without credentials by setting `WANDB_MODE=offline` and running `wandb sync` on the offline run directory later. If syncing from a different machine, use the same W&B SDK version that recorded the run. The repository does not specify an account, team, or API key.
-
-The tracker records the recipe, task list, GPU count, training loss, learning rate, and held-out validation metrics. Rank-zero console output appears in the run's Logs tab; set `WANDB_CONSOLE=off` to keep it local. It does not upload checkpoints, datasets, or source code.
-
-At each SuGA probe, `grad_align/task_probabilities` shows a bar chart of uniform versus deployed task sampling. `grad_align/task_conditional_flow_distributions` shows each task's deployed noise schedule as density curves in baseline quantile and physical flow time. The PNGs are also saved under `grad_align/` in the run output. Full probe results stay in `curriculum.jsonl` for debugging; MT and ST do not run probes or log these plots.
+W&B tracks training and validation metrics, console logs, and SuGA’s task sampling and flow-noise plots. Full probe results stay local in `curriculum.jsonl`.
 
 ## Evaluate locally
 
-Start the policy server using the OpenPI environment:
+From the repository root, start the policy server with a trained checkpoint:
 
 ```bash
-"$PI_PY" -m suga.eval server --host 127.0.0.1 --port 5801 \
+.venv-pi05/bin/python -m suga.eval server --host 127.0.0.1 --port 5801 \
   --checkpoint runs/suga/step_040000
 ```
 
-Then run the simulator client using ABC's environment. `--task` selects the prompt and the corresponding checkpoint adapter. There is no pose/IK conversion on this joint-space path.
+In a second terminal, run the simulator client from the repository root. `--task` selects the task prompt and, for SuGA, the corresponding adapter.
 
 ```bash
-MUJOCO_GL=egl "$ABC_PY" -m suga.eval client \
+MUJOCO_GL=egl third_party/abc/.venv/bin/python -m suga.eval client \
   --host 127.0.0.1 --port 5801 --task put_plastic_bottles_in_bin \
   --output-dir runs/eval/bottles \
-  --num-worlds 50 --num-chunks 236 --execute-chunk-dim 15 \
-  --diffusion-steps 5 --seed 20260511 --policy-seed 0 \
+  --num-worlds 50 --num-chunks 236 --execute-chunk-dim 16 \
+  --diffusion-steps 10 --seed 20260511 --policy-seed 0 \
   --rtc --rtc-prefix-length 4 --rtc-inference-lead-steps 4
 ```
 
 The client uses ABC's `SimTaskEnv` and starts each world with a fresh policy chunk. It requests the next chunk four actions early, conditions it on those in-flight actions, and does not execute the returned prefix twice. It writes `summary.json` with world seeds, strict success, and progress. Add `--save-video` for per-world videos, omit `--rtc` for synchronous execution, or use `--num-worlds 1 --num-chunks 2` to check the connection and rendering. With a native MuJoCo EGL setup you can also use `--camera-backend mujoco`.
 
-## Reproducibility
+## Updated results and reproducibility
 
-The recipe follows the &pi;<sub>0.5</sub> + RTC run reported in the paper, including its 1,000-step probe cadence, RMS normalization, EMA warmup, and all-module routing/gating. It is not a byte-for-byte export: this MVP reads the public episodes instead of the original converted snapshot, estimates pooled normalization on the training split, and chooses up to 64 episodes per task from public `val_sim` for probes. It uses smaller probe microbatches and caches prefix embeddings across bins rather than the optimized internal prefix KV path. The eval preset above follows the supplied local harness (5 Euler steps and a 15-row execution window); the paper's general recipe lists 10 Euler steps and a 16-row window, both configurable here. Policy noise is seeded per world and chunk. The paper's 58.0% is a reference result, not a result of this release.
+After further tuning, both &pi;<sub>0.5</sub> + RTC methods achieved higher mean strict success on ABC-Sim than in the [paper](https://arxiv.org/abs/2612.06289). We evaluated both 40k-step checkpoints on the same 50 seeded worlds per task across five tasks.
+
+- **Paper:** MT 49%, SuGA 58% (+9 percentage points).
+- **Follow-up experiments:** MT **56%** (140/250), SuGA **62%** (155/250), a gain of **6 percentage points**.
+
+For stability, the release presets mask near-clean actions with `flow_loss_min_time = 0.03`, which we found effective preventing late training divergence.
+
+### Differences from the paper
+
+The release reads public ABC episodes directly, estimates pooled normalization on the training split, and uses up to 64 `val_sim` episodes per task for probes. It probes every 1,000 steps rather than the 2,000 listed in Appendix B.1. Evaluation defaults to the paper's 10 Euler steps and 16 actions per window, with 50 seeded worlds per task instead of 100.
 
 Run `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$PI_PY" -m pytest` for local tests. The base model/tokenizer and ABC code/data/assets are upstream resources; see their [OpenPI](https://github.com/Physical-Intelligence/openpi) and [ABC](https://github.com/amazon-far/abc) terms.
 

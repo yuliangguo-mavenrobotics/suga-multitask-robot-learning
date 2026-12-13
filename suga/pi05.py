@@ -7,6 +7,7 @@ import torch
 from openpi.models.model import Observation
 from openpi.models.pi0_config import Pi0Config
 from openpi.models.tokenizer import PaligemmaTokenizer
+from openpi.models_pytorch.gemma_pytorch import PaliGemmaWithExpertModel
 from openpi.models_pytorch.pi0_pytorch import PI0Pytorch, create_sinusoidal_pos_embedding, make_att_2d_masks
 from torch import Tensor, nn
 from torch.nn import functional as F
@@ -126,6 +127,26 @@ def postfix_mean(values: Tensor, postfix: Tensor) -> Tensor:
     return (values * postfix[..., None]).sum() / (postfix.sum() * values.shape[-1])
 
 
+def _mask_flow_loss(values: Tensor, time: Tensor, min_time: float) -> Tensor:
+    """Zero low-time examples across channels without changing the mean's denominator."""
+    return values * (time >= min_time)[:, None, None] if min_time else values
+
+
+class CheckpointControlledGemma(PaliGemmaWithExpertModel):
+    """Honor the activation-checkpointing policy on the pinned OpenPI bridge."""
+
+    def forward(self, *args: Any, **kwargs: Any) -> Any:
+        if not self.training or self.gemma_expert.model.gradient_checkpointing:
+            return super().forward(*args, **kwargs)
+        # Only this wrapper's flag selects checkpointing in the pinned forward.
+        # Suppress the forced checkpoint path without putting either child in eval mode.
+        self.training = False
+        try:
+            return super().forward(*args, **kwargs)
+        finally:
+            self.training = True
+
+
 class Pi05(PI0Pytorch):
     """OpenPI π0.5 weights with an optional per-action RTC prefix."""
 
@@ -134,6 +155,7 @@ class Pi05(PI0Pytorch):
             Pi0Config(pi05=True, action_dim=MODEL_DIM, action_horizon=horizon, pytorch_compile_mode=None)
         )
         self.routing = Routing()
+        self.paligemma_with_expert.__class__ = CheckpointControlledGemma
         for layer in self.paligemma_with_expert.gemma_expert.modules():
             if isinstance(layer, modeling_gemma.GemmaRMSNorm) and layer.dense is not None:
                 layer.__class__ = TokenwiseRMSNorm
@@ -172,14 +194,24 @@ class Pi05(PI0Pytorch):
         *,
         lengths: Tensor | None = None,
         prefix_noise: Tensor | None = None,
+        flow_loss_min_time: float = 0.0,
     ) -> Tensor:
         """Use the RTC loss when given prefix lengths; otherwise use OpenPI's forward."""
         if lengths is None:
-            return super().forward(observation, actions, noise=noise, time=time)
+            if flow_loss_min_time and time is None:
+                raise ValueError("Masking flow loss requires explicit flow times.")
+            values = super().forward(observation, actions, noise=noise, time=time)
+            return _mask_flow_loss(values, time, flow_loss_min_time) if time is not None else values
         if time is None or noise is None or prefix_noise is None:
             raise ValueError("RTC training requires explicit flow time, noise and prefix noise.")
         return self.flow_loss(
-            self.encode(observation, augment=True), actions, time, noise, lengths, prefix_noise
+            self.encode(observation, augment=True),
+            actions,
+            time,
+            noise,
+            lengths,
+            prefix_noise,
+            flow_loss_min_time=flow_loss_min_time,
         )
 
     def flow_loss(
@@ -190,10 +222,12 @@ class Pi05(PI0Pytorch):
         noise: Tensor,
         lengths: Tensor,
         prefix_noise: Tensor,
+        *,
+        flow_loss_min_time: float = 0.0,
     ) -> Tensor:
         """Compute the native 32-channel loss; the 14 real channels are used for control."""
         error, postfix = self.flow_error(prefix, actions, time, noise, lengths, prefix_noise)
-        return postfix_mean(error.square(), postfix)
+        return postfix_mean(_mask_flow_loss(error.square(), time, flow_loss_min_time), postfix)
 
     def flow_error(
         self,

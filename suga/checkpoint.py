@@ -4,7 +4,7 @@ import json
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import safetensors.torch
@@ -13,8 +13,10 @@ import torch
 from suga.abc_data import FloatArray
 from suga.controller import Curriculum
 from suga.lora import attach_adapters
-from suga.pi05 import Pi05
 from suga.recipe import Recipe
+
+if TYPE_CHECKING:
+    from suga.pi05 import Pi05
 
 MODEL_FILE = "model.safetensors"
 OPTIMIZER_FILE = "optimizer.pt"
@@ -40,6 +42,8 @@ class Checkpoint:
             raise ValueError(f"{root}: unsupported SuGA checkpoint format.")
         # Older checkpoints used the full probe pool, without a separate reporting split.
         data["recipe"].setdefault("val_every", 0)
+        # Checkpoints predating the low-time mask must resume with their original objective.
+        data["recipe"].setdefault("flow_loss_min_time", 0.0)
         data["recipe"] = Recipe(**data["recipe"])
         data["tasks"] = tuple(data["tasks"])
         data["recipe"].validate(data["tasks"])
@@ -67,8 +71,10 @@ class Checkpoint:
 
 def build_model(
     weights: Path, recipe: Recipe, task_count: int, device: torch.device, *, trained: bool
-) -> Pi05:
+) -> "Pi05":
     """Load an OpenPI base file or an already-routed release checkpoint."""
+    from suga.pi05 import Pi05
+
     model = Pi05(recipe.horizon)
     if trained and recipe.mode == "suga":
         attach_adapters(model, task_count, recipe.lora_rank, recipe.lora_alpha, model.routing)

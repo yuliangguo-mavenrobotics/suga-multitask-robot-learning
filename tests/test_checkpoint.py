@@ -1,6 +1,8 @@
 import json
+import sys
 from dataclasses import asdict, replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -8,21 +10,14 @@ import safetensors.torch
 import torch
 from torch import nn
 
-pytest.importorskip("openpi")
-
-from suga.checkpoint import (  # noqa: E402
-    MODEL_FILE,
-    OPTIMIZER_FILE,
-    Checkpoint,
-    controller_state,
-    restore_controller,
-)
-from suga.controller import Curriculum  # noqa: E402
-from suga.recipe import JOINT_DIM, TASKS, Recipe  # noqa: E402
+from suga import train
+from suga.checkpoint import MODEL_FILE, OPTIMIZER_FILE, Checkpoint, controller_state, restore_controller
+from suga.controller import Curriculum
+from suga.recipe import DEFAULT_SUGA_RECIPE, JOINT_DIM, TASKS, Recipe
 
 
 def test_resume_preserves_optimizer_and_curriculum_warmup(tmp_path: Path) -> None:
-    config = replace(Recipe(), bins=2, ema_warmup=2)
+    config = replace(DEFAULT_SUGA_RECIPE, bins=2, ema_warmup=2)
     tasks = tuple(reversed(tuple(TASKS)[:2]))
     curriculum = Curriculum(config, tasks=2, modules=1)
     scores = np.tile([[1.0, 0.0], [0.0, 1.0]], (2, 1, 1))
@@ -39,6 +34,7 @@ def test_resume_preserves_optimizer_and_curriculum_warmup(tmp_path: Path) -> Non
     checkpoint = Checkpoint(config, tasks, stats, 1, 1, None, controller_state(curriculum))
     location = checkpoint.save(tmp_path, model, optimizer)
     saved = Checkpoint.load(location)
+    assert saved.recipe == config
     assert saved.tasks == tasks
     np.testing.assert_array_equal(saved.quantiles, stats)
 
@@ -60,9 +56,15 @@ def test_resume_preserves_optimizer_and_curriculum_warmup(tmp_path: Path) -> Non
     assert resumed.gates.max() < 1
 
 
-def test_legacy_checkpoint_keeps_full_probe_pool_on_resume(tmp_path: Path) -> None:
-    recipe = Recipe()
-    legacy_recipe = {key: value for key, value in asdict(recipe).items() if not key.startswith("val_")}
+@pytest.mark.parametrize("has_reporting", [False, True])
+def test_legacy_resume_without_config_reuses_saved_recipe(monkeypatch, tmp_path: Path, has_reporting) -> None:
+    recipe = Recipe(flow_loss_min_time=0.0)
+    legacy_recipe = {
+        key: value
+        for key, value in asdict(recipe).items()
+        if key not in {"lr_schedule_steps", "flow_loss_min_time"}
+        and (has_reporting or not key.startswith("val_"))
+    }
     payload = {
         "format": 1,
         "recipe": legacy_recipe,
@@ -74,4 +76,13 @@ def test_legacy_checkpoint_keeps_full_probe_pool_on_resume(tmp_path: Path) -> No
         "controller": {},
     }
     (tmp_path / "checkpoint.json").write_text(json.dumps(payload))
-    assert Checkpoint.load(tmp_path).recipe == replace(recipe, val_every=0)
+    argv = ["suga.train", "--resume", str(tmp_path), "--data-root", "data", "--output", "runs/test"]
+    run = Mock()
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(train, "run", run)
+
+    train.main()
+
+    _, resolved, tasks = run.call_args.args
+    expected = recipe if has_reporting else replace(recipe, val_every=0)
+    assert (resolved, tasks) == (expected, tuple(TASKS))

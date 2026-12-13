@@ -1,9 +1,12 @@
-# π0.5 + RTC full SuGA, using the reference run's optimizer and controller settings.
+# π0.5 + RTC: multi-task training with SuGA.
 mode = "suga"
 seed = 42
 steps = 40000
+lr_schedule_steps = 40000 # preserve the cosine schedule when stopping early
 batch_size = 32 # per GPU; 256 total on 8 GPUs
+gradient_checkpointing = false # opt in to save GPU memory at the cost of recomputation
 horizon = 30
+
 warmup_steps = 1000
 lr = 5e-5
 min_lr = 5e-6
@@ -11,16 +14,18 @@ weight_decay = 1e-6
 grad_clip = 1.0
 save_every = 10000
 
-lora_rank = 64
-lora_alpha = 64.0
 rtc_max_prefix = 8 # sample lengths 0 through 7
 rtc_prefix_noise = 0.02
+flow_loss_min_time = 0.03 # mask all suffix channels below this flow time
+bins = 8 # SuGA adapts the weights over equal-mass flow-time bins
 
+# Task-specific adapters, alignment probes and shared-gradient gates.
+lora_rank = 64
+lora_alpha = 64.0
 probe_every = 1000
 probe_batch_size = 16
-probe_val_batches = 4
+probe_val_batches = 8 # 128 held-out chunks per task
 probe_episodes = 64 # cap per task, disjoint from reporting validation
-bins = 8
 tau = 1.0
 allowed_regression = 0.0
 strength = 0.5
@@ -29,7 +34,7 @@ ema_warmup = 3
 gate_tau = 2.0
 gate_floor = 0.5
 
-# Independent all-task reporting validation, matched to the MT preset.
+# Reporting validation on each selected task.
 val_every = 500
 val_batch_size = 32 # per GPU
 val_batches = 16 # per task, split across GPUs

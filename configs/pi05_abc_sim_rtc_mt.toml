@@ -1,9 +1,12 @@
-# π0.5 + RTC uniform multi-task baseline, matched to pi05_abc_sim_rtc_mt_suga.toml.
+# π0.5 + RTC: uniform multi-task baseline.
 mode = "mt"
 seed = 42
 steps = 40000
+lr_schedule_steps = 40000 # preserve the cosine schedule when stopping early
 batch_size = 32 # per GPU; 256 total on 8 GPUs
+gradient_checkpointing = false # opt in to save GPU memory at the cost of recomputation
 horizon = 30
+
 warmup_steps = 1000
 lr = 5e-5
 min_lr = 5e-6
@@ -13,10 +16,13 @@ save_every = 10000
 
 rtc_max_prefix = 8 # sample lengths 0 through 7
 rtc_prefix_noise = 0.02
+flow_loss_min_time = 0.03 # mask all suffix channels below this flow time
 bins = 8 # uniform weights over equal-mass flow-time bins
 
 # Reserve the same held-out episodes as SuGA, even though MT does not probe.
 probe_episodes = 64
+
+# Reporting validation on each selected task.
 val_every = 500
 val_batch_size = 32 # per GPU
 val_batches = 16 # per task, split across GPUs

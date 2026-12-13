@@ -10,13 +10,15 @@ from suga.recipe import TASKS, Recipe
 from suga.train import start_wandb
 
 
-def test_wandb_sends_only_explicit_project_and_recipe(monkeypatch, tmp_path):
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_wandb_sends_only_explicit_project_and_recipe(monkeypatch, tmp_path, checkpointing):
     sdk = SimpleNamespace(init=Mock(), Settings=Mock())
     monkeypatch.setitem(sys.modules, "wandb", sdk)
     tasks = tuple(TASKS)[:2]
     recipe = Recipe(batch_size=2)
 
-    assert start_wandb("test-project", tmp_path, recipe, tasks, 2) is sdk.init.return_value
+    flags = {"gradient_checkpointing": True} if checkpointing else {}
+    assert start_wandb("test-project", tmp_path, recipe, tasks, 2, **flags) is sdk.init.return_value
     sdk.init.assert_called_once_with(
         project="test-project",
         dir=str(tmp_path),
@@ -24,6 +26,7 @@ def test_wandb_sends_only_explicit_project_and_recipe(monkeypatch, tmp_path):
             "recipe": asdict(recipe),
             "tasks": list(tasks),
             "world_size": 2,
+            "gradient_checkpointing": checkpointing,
             "validation_tasks": list(tasks),
         },
         settings=sdk.Settings.return_value,

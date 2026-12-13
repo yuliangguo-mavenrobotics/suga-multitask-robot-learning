@@ -10,14 +10,15 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from suga.recipe import TASKS, Recipe
+from suga.recipe import DEFAULT_RECIPES, TASKS, Recipe, load_training_config
 
 
 def learning_rate(recipe: Recipe, step: int) -> float:
-    """Linear warmup followed by cosine decay."""
+    """Linear warmup followed by cosine decay on the configured step horizon."""
     if step <= recipe.warmup_steps:
         return recipe.lr * step / recipe.warmup_steps
-    ratio = (step - recipe.warmup_steps) / max(1, recipe.steps - recipe.warmup_steps)
+    end = recipe.lr_schedule_steps or recipe.steps
+    ratio = min(1.0, (step - recipe.warmup_steps) / max(1, end - recipe.warmup_steps))
     return recipe.min_lr + 0.5 * (recipe.lr - recipe.min_lr) * (1 + math.cos(math.pi * ratio))
 
 
@@ -27,6 +28,8 @@ def start_wandb(
     recipe: Recipe,
     tasks: tuple[str, ...],
     world: int,
+    *,
+    gradient_checkpointing: bool = False,
 ):
     """Track the recipe, metrics, and rank-zero console via W&B."""
     try:
@@ -40,6 +43,7 @@ def start_wandb(
         "recipe": asdict(recipe),
         "tasks": list(tasks),
         "world_size": world,
+        "gradient_checkpointing": gradient_checkpointing,
         "validation_tasks": list(tasks) if recipe.val_every else [],
     }
     return wandb.init(
@@ -114,7 +118,14 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
             args.output.mkdir(parents=True, exist_ok=True)
             if args.wandb_project:
                 tracker = cleanup.enter_context(
-                    start_wandb(args.wandb_project, args.output, recipe, tasks, world)
+                    start_wandb(
+                        args.wandb_project,
+                        args.output,
+                        recipe,
+                        tasks,
+                        world,
+                        gradient_checkpointing=args.gradient_checkpointing,
+                    )
                 )
         adapting = recipe.mode == "suga"
         datasets = open_training_data(args.data_root, tasks, recipe, args.max_train_episodes)
@@ -132,7 +143,10 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
         weights = args.resume / MODEL_FILE if saved else args.base_weights
         model = build_model(weights, recipe, len(tasks), device, trained=saved is not None)
         model.train()
-        model.gradient_checkpointing_enable()
+        if args.gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        else:
+            model.gradient_checkpointing_disable()
         if adapting:
             install_gates(model, model.routing)
         train_model = (
@@ -162,8 +176,10 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
             restore_controller(curriculum, saved.controller)
         start = saved.step if saved else 0
         if rank == 0:
+            checkpointing = "on" if args.gradient_checkpointing else "off"
             print(
-                f"{recipe.mode}: {len(tasks)} tasks, global batch {world * recipe.batch_size}, step {start}",
+                f"{recipe.mode}: {len(tasks)} tasks, global batch {world * recipe.batch_size}, "
+                f"step {start}, gradient checkpointing {checkpointing}",
                 flush=True,
             )
         with ThreadPoolExecutor(max_workers=args.data_workers) as workers:
@@ -187,7 +203,13 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
                 noise, lengths, prefix_noise = corruption(actions, recipe, seed)
                 with model.routing.use(task, curriculum.gates[task].tolist()):
                     loss = train_model(
-                        obs, actions, noise=noise, time=t, lengths=lengths, prefix_noise=prefix_noise
+                        obs,
+                        actions,
+                        noise=noise,
+                        time=t,
+                        lengths=lengths,
+                        prefix_noise=prefix_noise,
+                        flow_loss_min_time=recipe.flow_loss_min_time,
                     )
                     loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), recipe.grad_clip, error_if_nonfinite=True)
@@ -277,7 +299,11 @@ def run(args: argparse.Namespace, recipe: Recipe, tasks: tuple[str, ...]) -> Non
 def main() -> None:
     """Parse local paths and optional recipe overrides."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="TOML recipe; defaults to full π0.5 SuGA + RTC.")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="TOML preset; defaults to the selected RTC mode (SuGA if omitted) or the saved recipe on resume.",
+    )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--base-weights", type=Path, help="Converted OpenPI π0.5 base model.safetensors.")
     source.add_argument("--resume", type=Path, help="Checkpoint from the same recipe with optimizer state.")
@@ -287,12 +313,23 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tasks", choices=tuple(TASKS), nargs="+", default=tuple(TASKS))
     parser.add_argument(
-        "--mode", choices=("suga", "mt", "st"), help="Full SuGA, uniform multi-task, or single-task training."
+        "--mode",
+        choices=tuple(DEFAULT_RECIPES),
+        help="Full SuGA, uniform multi-task, or single-task training.",
     )
-    parser.add_argument("--steps", type=int)
+    parser.add_argument("--steps", type=int, help="Final optimizer step.")
+    parser.add_argument("--lr-schedule-steps", type=int, help="Optimizer step at which cosine decay ends.")
+    parser.add_argument(
+        "--flow-loss-min-time", type=float, help="Mask training/source loss below this flow time; 0 disables."
+    )
     parser.add_argument("--batch-size", type=int, help="Training batch per GPU.")
     parser.add_argument("--probe-every", type=int)
     parser.add_argument("--probe-batch-size", type=int)
+    parser.add_argument(
+        "--gradient-checkpointing",
+        action=argparse.BooleanOptionalAction,
+        help="Override gradient_checkpointing in TOML. Recompute activations to save GPU memory (default off).",
+    )
     parser.add_argument(
         "--probe-offload-optimizer", action="store_true", help="Move AdamW state to CPU during probes only."
     )
@@ -310,7 +347,7 @@ def main() -> None:
         dest="val_every",
         action="store_const",
         const=0,
-        help="Skip reporting validation and use the full probe pool (legacy behavior).",
+        help="Skip validation and use the full probe pool.",
     )
     parser.add_argument("--val-batch-size", type=int, help="Validation batch per GPU.")
     parser.add_argument("--val-batches", type=int, help="Validation batches per task, across GPUs.")
@@ -319,10 +356,25 @@ def main() -> None:
         "--model-only", action="store_true", help="Save inference checkpoints without optimizer state."
     )
     args = parser.parse_args()
-    recipe = Recipe.load(args.config) if args.config is not None else Recipe()
+    checkpointing = False
+    if args.config is not None:
+        try:
+            recipe, checkpointing = load_training_config(args.config, mode=args.mode)
+        except (TypeError, ValueError) as exc:
+            parser.error(f"{args.config}: {exc}")
+    elif args.resume is not None:
+        from suga.checkpoint import Checkpoint
+
+        recipe = Checkpoint.load(args.resume).recipe
+    else:
+        recipe = DEFAULT_RECIPES[args.mode or "suga"]
+    if args.gradient_checkpointing is None:
+        args.gradient_checkpointing = checkpointing
     overrides = (
         "mode",
         "steps",
+        "lr_schedule_steps",
+        "flow_loss_min_time",
         "batch_size",
         "probe_every",
         "probe_batch_size",

@@ -1,7 +1,21 @@
+from unittest.mock import patch
+
 import numpy as np
 
-from suga.eval import pack_cameras, rollout
-from suga.recipe import CAMERAS, IMAGE_HEIGHT, IMAGE_SHAPE, IMAGE_WIDTH, JOINT_DIM
+from suga.eval import main, pack_cameras, rollout
+from suga.recipe import CAMERAS, IMAGE_HEIGHT, IMAGE_SHAPE, IMAGE_WIDTH, JOINT_DIM, TASKS
+
+
+def test_pi05_client_defaults_and_overrides() -> None:
+    argv = ["suga.eval", "client", "--task", next(iter(TASKS)), "--output-dir", "runs/eval"]
+    for flags, expected in [
+        ([], (10, 16)),
+        (["--diffusion-steps", "5", "--execute-chunk-dim", "15"], (5, 15)),
+    ]:
+        with patch("sys.argv", argv + flags), patch("suga.eval.evaluate") as evaluate:
+            main()
+        args = evaluate.call_args.args[0]
+        assert (args.diffusion_steps, args.execute_chunk_dim) == expected
 
 
 class CountingEnv:
